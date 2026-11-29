@@ -50,6 +50,8 @@ recorded actions you list. You never write tool calls, selectors or arguments.
 READING THE TRANSCRIPT
 - n: action id. tool: the recorded tool. key: the key press_key sends, in SendKeys syntax
   (^ ctrl, % alt, + shift, {{ENTER}}, {{TAB}}).
+- button: the mouse button used for a click. "right" means a context menu or jump
+  list was opened, not a normal left click; "double_click": true means two clicks.
 - text: the character a press_key typed. typing_spans group consecutive typed characters
   that went to the same focused control.
 - focus: the element that had keyboard focus. This is what a key press acts on.

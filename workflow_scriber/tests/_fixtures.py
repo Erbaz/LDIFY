@@ -133,10 +133,22 @@ def library_workflows() -> Dict[str, Dict[str, Any]]:
     return {
         "explorer_open": {
             "session": {"id": "case1/explorer_open"},
+            "workflow": {
+                "id": "explorer_open",
+                "title": "Open File Explorer",
+                "description": "From any state, opens File Explorer from the taskbar.",
+                "prerequisite": "",
+            },
             "actions": [_click(1, "File Explorer")],
         },
         "explorer_delete": {
             "session": {"id": "case1/explorer_delete"},
+            "workflow": {
+                "id": "explorer_delete",
+                "title": "Delete the selected file",
+                "description": "With a file focused in File Explorer, deletes it.",
+                "prerequisite": "File Explorer open and focused, with one file selected.",
+            },
             "actions": [_key(2, "{DELETE}")],
         },
     }

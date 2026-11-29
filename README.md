@@ -15,6 +15,8 @@ A Windows GUI automation agent that controls desktop applications through UI Aut
 - [How It Works](#how-it-works)
 - [Tools](#tools)
 - [Example Workflows](#example-workflows)
+- [Workflow Scriber](#workflow-scriber)
+  - [Click-tree debugging](#click-tree-debugging)
 - [Milestone 1 — Agent Tool Calling Analysis](#milestone-1)
 - [Troubleshooting](#troubleshooting)
 - [License](#license)
@@ -209,7 +211,7 @@ This lets the agent see what new elements appeared (e.g., Start Menu, Search box
 
 | Tool | Description |
 |------|-------------|
-| `click_element(selector, double_click=False)` | Move mouse to element center + physical left-click |
+| `click_element(selector, double_click=False, button="left")` | Move mouse to element center + physical click with the chosen button (`"left"`/`"right"`) |
 | `type_text(selector, text)` | Type text into an input field |
 | `find_element_tool(selector)` | Find a single element by selector |
 | `find_elements_tool(selector)` | Find all elements matching a selector |
@@ -222,7 +224,7 @@ This lets the agent see what new elements appeared (e.g., Start Menu, Search box
 | `scroll_element(selector, direction, amount)` | Scroll an element |
 | `expand_element(selector)` | Expand a tree item/combo box |
 | `collapse_element(selector)` | Collapse a tree item/combo box |
-| `mouse_click(button="left")` | Physical mouse click at current position |
+| `mouse_click(button="left")` | Physical mouse click at current position (kept for direct use; not emitted by Workflow Scriber recordings) |
 | `echo(text)` | Test tool — echo input |
 | `get_time()` | Test tool — current time |
 
@@ -263,6 +265,75 @@ Task: Open VLC, select Media → Open File
 
 ---
 
+## Workflow Scriber
+
+Workflow Scriber is a companion feature to `gui_agent`: it **records human desktop actions as replayable tool calls**, then asks an LLM to split the recording into small, atomic workflows ("scribbles") that can be reviewed, approved and replayed on their own.
+
+### Launching
+
+Double-click the **Workflow Scriber** shortcut on the Desktop, or run from the project root:
+
+```powershell
+.\run-workflow-scriber.ps1
+```
+
+The script activates `.venv` and starts the interactive shell (`python -m workflow_scriber.shell`), which drives record → review → approve → replay in one terminal. Direct commands also work:
+
+```powershell
+.venv\Scripts\python.exe -m workflow_scriber watch          # record into recorded_flows/
+.venv\Scripts\python.exe -m workflow_scriber extract        # split newest recording into scribbles
+.venv\Scripts\python.exe -m workflow_scriber.replay workflow_scriber/library/<recording>/workflows/<id>.json
+```
+
+### Generated artifacts
+
+```
+workflow_scriber/
+├── recorded_flows/<name>.json          # raw recording
+└── library/<recording>/
+    ├── scribbles.json                  # approved scribble catalog (titles, steps, prerequisites)
+    ├── evaluation.json                 # judge replay notes and cautions
+    └── workflows/<id>.json             # self-describing, replayable workflow
+```
+
+Each `workflows/<id>.json` contains `session`, `actions` (copied from the recording, renumbered, with `source_n` back-references) and a `workflow` metadata block:
+
+```json
+"workflow": {
+  "id": "empty_recycle_bin_and_confirm",
+  "title": "Empty the Recycle Bin and confirm",
+  "description": "With File Explorer showing the Recycle Bin, clicks Empty Recycle Bin and confirms.",
+  "prerequisite": "File Explorer open and focused on the Recycle Bin folder."
+}
+```
+
+- **`prerequisite`** is a sentence describing what must already be available and focused for the workflow to execute. `""` means the workflow opens and navigates to everything it needs and can be triggered from anywhere.
+- Before replay, the shell prints `Needs: <prerequisite>` and asks **"Is that state on screen now?"**; answering no aborts without running anything.
+- Every recorded position-based click (left or right) is a `click_element` with a `button` argument. Replay resolves the selector candidates first, then moves the cursor to the element and clicks, so a right-click on a taskbar button opens its jump list reliably. `mouse_click` stays in the agent tool set but is no longer emitted by the recorder.
+- Clicks are resolved against a **state snapshot captured after the previous click** — the screen state the user was aiming at before the current click changes it. The watcher captures a full UIA tree at startup and again after every click (depth 12, all top-level windows). A mouse-down only looks up the pointer in that saved snapshot; after the click is recorded, the snapshot is replaced with the new tree. Replay's selector finder uses the same depth so recorded controls remain reachable. A transient COM error on one control only skips that control. Each snapshot is appended to a `<flow>.state.log` beside the recording, with the full captured tree and a label such as `startup`, `after action 2` or `after MENUPOPUPSTART`, so state changes can be compared after a run. WinEvent hooks for foreground-window and menu-popup changes refresh the snapshot as soon as UIA exposes the new tree; the operator should still pause briefly between clicks. When a click resolves to no element or a full-screen `DocumentControl`, the flow records `lag_ms` (hook-to-worker delay) and a `diagnostics.candidates` list showing what discovery actually saw at that point.
+- The workflow file is the authoritative source for `title`, `description` and `prerequisite` (`shell/catalog.py`), with a fallback to `scribbles.json` for libraries generated before this metadata existed. Replayed `<id>.replayed.json` copies retain the block.
+
+### Click-tree debugging
+
+To see exactly what UIA exposes when a click happens, run the passive logger and click normally:
+
+```powershell
+.venv\Scripts\python.exe -m workflow_scriber.debug_click_tree
+```
+
+It writes `workflow_scriber/.logs/click_tree_<timestamp>.log`. Each block records the mouse point, foreground window, focused control, **hook-to-worker delay**, every UIA element at that point (including skipped ones and why), and the candidate `discovery` would choose. Use `--allow-injected` to include scripted clicks, `--down-only` to skip mouse-up, and `--depth`/`--max-rows` to tune the walk. Stop with Ctrl+C.
+
+### Prospect — indexed workflows as agent tool calls
+
+The self-describing workflow file is the unit the planned phases will index and invoke:
+
+1. **Index** all `library/*/workflows/*.json` by `title` and `description`, using `prerequisite` as the gate and `actions` as the executable body — no join back to `scribbles.json` is needed.
+2. **Expose each workflow as a tool call** so the ReAct agent can invoke a whole atomic workflow directly instead of rediscovering every button with UIA.
+3. **Stitch workflows** into longer tasks: the agent checks each candidate's `prerequisite` against live GUI state (`get_focused_windows()`, `get_interactable_elements()`) and chains only those whose starting state is satisfied. Workflows with an empty `prerequisite` are safe starting points.
+4. **Later refinement:** add structured `checks` alongside the prerequisite sentence for programmatic gating, and replace recorded literal names/ids with parameters where the judge's cautions show they are brittle.
+
+---
+
 ## Milestone 1 — Agent Tool Calling Analysis
 
 ### High-Level Understanding of Tool Calling
@@ -271,7 +342,7 @@ The agent uses a **ReAct loop** (LangGraph `create_react_agent`) to drive Window
 
 1. **Context gathering** — The agent calls `get_top_level_windows()`, `get_interactable_elements()`, or `read_accessibility_tree()` to understand what is on screen before acting.
 2. **Element identification** — The agent uses `find_element_tool()` or `find_elements_tool()` with selectors like `name:Start`, `name:Search`, `name:Search box` to locate a specific UI element and obtain its bounding rectangle.
-3. **Physical click** — `click_element()` moves the physical mouse cursor to the element's bounding-box center (via `SetCursorPos`), waits 0.5s, then performs a physical left-click (via `mouse_event` with `MOUSEEVENTF_ABSOLUTE`). After clicking, it returns the current UI state (interactable elements + focused windows) so the agent sees what new UI appeared.
+3. **Physical click** — `click_element()` moves the physical mouse cursor to the element's bounding-box center (via `SetCursorPos`), waits 0.5s, then performs a physical click with the selected button (via `mouse_event` with `MOUSEEVENTF_ABSOLUTE`). After clicking, it returns the current UI state (interactable elements + focused windows) so the agent sees what new UI appeared.
 4. **Text input** — `type_text()` focuses the element via UIA patterns and sends keystrokes. After typing, it returns the current UI state so the agent can see newly appeared elements (e.g., search results).
 5. **Verification** — The agent re-checks `get_top_level_windows()` to confirm the target application window appeared.
 

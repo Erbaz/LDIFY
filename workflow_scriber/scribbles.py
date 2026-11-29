@@ -269,7 +269,15 @@ def workflow_flow(
     }
     if source_session.get("pruned"):
         session["pruned"] = True
-    return {"session": session, "actions": actions}
+    # Self-describing metadata so a workflow can be indexed and invoked on its
+    # own: prerequisite states what must be available and focused before replay.
+    workflow_meta = {
+        "id": scribble["id"],
+        "title": scribble["title"],
+        "description": scribble["description"],
+        "prerequisite": scribble["requires"],
+    }
+    return {"session": session, "workflow": workflow_meta, "actions": actions}
 
 
 __all__ = [

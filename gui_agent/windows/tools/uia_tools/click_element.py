@@ -47,7 +47,9 @@ Focused windows: {focused}"""
 
 
 @tool
-def click_element(selector: str, double_click: bool = False) -> str:
+def click_element(
+    selector: str, double_click: bool = False, button: str = "left",
+) -> str:
     """Click a UI element by selector using physical mouse movement and click.
 
     Before clicking, this tool reads the accessibility tree of the target
@@ -69,6 +71,7 @@ def click_element(selector: str, double_click: bool = False) -> str:
     Args:
         selector: Element selector string
         double_click: If True, perform double-click (useful for Start Menu items)
+        button: Mouse button to click ("left" or "right")
 
     Returns:
         Success or error message
@@ -111,16 +114,16 @@ def click_element(selector: str, double_click: bool = False) -> str:
         time.sleep(0.5)
 
         if double_click:
-            mouse_click("left")
+            mouse_click(button)
             time.sleep(0.1)
-            mouse_click("left")
+            mouse_click(button)
             logger.info(f"Double-clicked element at ({center_x}, {center_y}): {selector}")
             return (
                 f"Double-clicked element: {selector}\n"
                 f"{_get_feedback_state()}"
             )
         else:
-            mouse_click("left")
+            mouse_click(button)
             logger.info(f"Clicked element at ({center_x}, {center_y}): {selector}")
             return (
                 f"Clicked element: {selector}\n"

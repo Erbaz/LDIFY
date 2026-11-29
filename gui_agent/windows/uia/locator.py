@@ -185,7 +185,7 @@ def find_elements(
             element = auto.FindControl(
                 control=parent,
                 compare=compare_fn,
-                maxDepth=10,
+                maxDepth=12,
                 foundIndex=found_index
             )
             if element is None or not element.Exists(0, 0):

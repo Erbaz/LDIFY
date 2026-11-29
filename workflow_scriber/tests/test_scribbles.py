@@ -148,6 +148,12 @@ class MaterializeTest(unittest.TestCase):
         self.assertEqual([a["source_n"] for a in wf["actions"]], [1, 2, 4, 5, 6, 7, 8])
         self.assertEqual(wf["session"]["id"], "rec/explorer_create_folder")
         self.assertEqual(wf["session"]["source_flow"], "rec.json")
+        self.assertEqual(wf["workflow"], {
+            "id": "explorer_create_folder",
+            "title": "Create a folder in File Explorer",
+            "description": "Opens File Explorer and creates a named folder.",
+            "prerequisite": "",
+        })
         self.assertNotIn("visible", wf["actions"][0])
         self.assertNotIn("pruned", wf["session"])
 

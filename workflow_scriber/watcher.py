@@ -28,6 +28,7 @@ import win32process
 
 from . import __version__
 from .discovery import DEFAULT_MAX_DEPTH, DiscoveryIndex, focused_element
+from .events import STATE_EVENTS, _NAMES
 from .recorder import Record, Recorder
 from .win32_input import (
     HC_ACTION,
@@ -115,11 +116,13 @@ def _worker(
             kind = event[0]
             if kind == "mouse_down":
                 _, x, y, button, t, ts, _fg = event
-                recorder.on_mouse_down(x, y, button, t, ts)
+                recorder.on_mouse_down(x, y, button, t, ts, _with_process(_fg))
                 if reporter is not None:
                     reporter.note_mouse_down(x, y, t)
             elif kind == "winevent":
                 _, ev, hwnd, id_object, id_child, t, ms_time = event
+                if ev in STATE_EVENTS:
+                    recorder.capture_state(f"after {_NAMES.get(ev, ev)}")
                 if reporter is not None:
                     reporter.handle(ev, hwnd, id_object, id_child, t, ms_time)
             elif kind == "mouse_up":
@@ -157,6 +160,9 @@ def _print_record(record: Record, n: int) -> None:
         detail = record.args.get("selector", "<unresolved>")
         if record.args.get("double_click"):
             detail += "  (double)"
+        button = record.args.get("button")
+        if button and button != "left":
+            detail += f"  button={button}"
     elif record.tool == "mouse_click":
         detail = f"button={record.args.get('button')}"
         selector = record.args.get("selector")
@@ -183,7 +189,10 @@ def _write_session(
             "ts": record.ts,
             "tool": record.tool,
             "args": record.args,
+            "lag_ms": record.lag_ms,
         }
+        if record.diagnostics:
+            item["diagnostics"] = record.diagnostics
         for key, value in (
             ("note", record.note),
             ("point", record.point),
@@ -219,8 +228,9 @@ def watch(
 ) -> int:
     out.parent.mkdir(parents=True, exist_ok=True)
 
-    index = DiscoveryIndex(max_depth=max_depth)
-    count = index.build()
+    state_log = out.with_name(out.stem + ".state.log")
+    index = DiscoveryIndex(max_depth=max_depth, log_path=state_log)
+    count = index.capture("startup")
     recorder = Recorder(index, focus=focused_element)
 
     started = _iso()
@@ -228,10 +238,11 @@ def watch(
 
     if not quiet:
         print(
-            f"Indexed {count} interactable elements in "
-            f"{index.stats.elapsed_ms:.0f} ms (depth {max_depth})",
+            f"State snapshot: {count} elements (depth {max_depth}); "
+            "refreshed after each click",
             flush=True,
         )
+        print(f"State log: {state_log}", flush=True)
         print(
             f"Watching. Do your thing; {STOP_COMBO} or Ctrl+C to stop.", flush=True
         )
@@ -307,16 +318,17 @@ def watch(
 
     event_hooks: list = []
     event_proc = None  # keep the callback alive for the hooks' lifetime
-    if events:
-        from .events import install
+    from .events import _WANTED, install
 
-        event_hooks, event_proc = install(q)
-        if not quiet:
-            print(
-                f"Event probe on: {len(event_hooks)} WinEvent hooks "
-                "(foreground/focus/invoke/selection/menu popup)",
-                flush=True,
-            )
+    wanted = _WANTED if events else STATE_EVENTS
+    event_hooks, event_proc = install(q, wanted)
+    if not quiet:
+        print(
+            f"State refresh on: {len(event_hooks)} WinEvent hooks "
+            "(foreground/menu popup)"
+            + (" + focus/invoke/selection probe" if events else ""),
+            flush=True,
+        )
 
     # Rebuilt every cycle, and handed back afterwards so Ctrl+C keeps working
     # for whatever called watch (the shell's prompts, or the CLI).

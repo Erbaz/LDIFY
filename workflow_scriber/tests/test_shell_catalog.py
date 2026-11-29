@@ -61,12 +61,39 @@ class ScribblesTest(unittest.TestCase):
             entries[1].requires, "File Explorer open and focused, with one file selected."
         )
 
+    def test_workflow_metadata_overrides_bundle(self):
+        rec_dir = write_library(self.library)
+        path = rec_dir / "workflows" / "explorer_delete.json"
+        flow = json.loads(path.read_text(encoding="utf-8"))
+        flow["workflow"]["prerequisite"] = "Explorer showing a folder, file focused."
+        flow["workflow"]["title"] = "Delete the selected item"
+        path.write_text(json.dumps(flow), encoding="utf-8")
+        entries = catalog.scribbles(self.library)
+        self.assertEqual(entries[1].requires, "Explorer showing a folder, file focused.")
+        self.assertEqual(entries[1].title, "Delete the selected item")
+
+    def test_legacy_workflow_falls_back_to_bundle(self):
+        rec_dir = write_library(self.library)
+        path = rec_dir / "workflows" / "explorer_delete.json"
+        flow = json.loads(path.read_text(encoding="utf-8"))
+        del flow["workflow"]
+        path.write_text(json.dumps(flow), encoding="utf-8")
+        entries = catalog.scribbles(self.library)
+        self.assertEqual(
+            entries[1].requires, "File Explorer open and focused, with one file selected."
+        )
+        self.assertEqual(entries[1].title, "Delete the selected file")
+
     def test_a_bundle_without_requires_still_lists(self):
         rec_dir = write_library(self.library)
         bundle = json.loads((rec_dir / "scribbles.json").read_text(encoding="utf-8"))
         for item in bundle["scribbles"]:
             del item["requires"]
         (rec_dir / "scribbles.json").write_text(json.dumps(bundle), encoding="utf-8")
+        for path in (rec_dir / "workflows").glob("*.json"):
+            flow = json.loads(path.read_text(encoding="utf-8"))
+            flow.pop("workflow", None)
+            path.write_text(json.dumps(flow), encoding="utf-8")
         entries = catalog.scribbles(self.library)
         self.assertEqual(len(entries), 2)
         self.assertEqual([e.requires for e in entries], ["", ""])

@@ -71,8 +71,8 @@ def _normalize_action(index: int, action: Dict[str, Any]) -> Dict[str, Any]:
             item["text"] = text
     if tool == "scroll_element":
         item["direction"] = args.get("direction", "")
-    if tool == "mouse_click":
-        item["button"] = args.get("button", "")
+    if tool in ("click_element", "mouse_click"):
+        item["button"] = args.get("button", "left")
     item["double_click"] = bool(args.get("double_click"))
 
     item["target"] = _identity(element)

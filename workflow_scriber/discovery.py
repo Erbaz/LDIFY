@@ -1,18 +1,18 @@
-"""Discovery: a snapshot of every interactable element, with identity.
+"""Discovery: a full UIA snapshot captured after each click.
 
-The walker mirrors ``gui_agent``'s rules and selector grammar (imported, not
-copied) but recurses itself so it can keep the properties ``gui_agent`` drops:
-process id, ``IsPassword``, and window context. It also keeps elements on
-secondary monitors at negative coordinates, which ``_is_mouse_interactable``
-silently rejects.
-
-The index is a *snapshot*. It is refreshed on a cache miss rather than polled.
+The snapshot is the state memory for the *next* click. A mouse-down never
+walks UIA; it resolves the pointer against the snapshot captured after the
+previous click. That snapshot shows the screen state the user was aiming at,
+before this click changes it. After the click is recorded, a new snapshot is
+captured and replaces the old one.
 """
 
 from __future__ import annotations
 
 import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import pythoncom
@@ -26,16 +26,12 @@ from gui_agent.windows.tools.uia_tools.get_interactable_elements import (
 from .fingerprint import INTERACTIVE_TYPES, Fingerprint, is_meaningful_name
 
 #: An ancestor covering this fraction of its top-level window is the window
-#: itself, not the thing the human meant to click. Without this a click on an
-#: empty Chromium canvas resolves to ``id:app``.
+#: itself, not the thing the human meant to click.
 WINDOW_COVER_FRACTION = 0.80
 
-#: Matches ``find_element``'s ``maxDepth=10``, i.e. the deepest element
-#: ``click_element`` can replay.
-DEFAULT_MAX_DEPTH = 10
-
-#: Minimum seconds between two cache-miss rebuilds.
-REFRESH_INTERVAL_S = 0.75
+#: Deep enough to include the Chrome profile button (depth 11) under its card;
+#: kept in sync with ``find_elements(maxDepth=12)`` in the replay locator.
+DEFAULT_MAX_DEPTH = 12
 
 #: Named controls recorded per window change.
 MAX_VISIBLE = 40
@@ -54,11 +50,12 @@ class DiscoveredElement:
 
 
 @dataclass
-class BuildStats:
+class SnapshotStats:
     count: int = 0
     elapsed_ms: float = 0.0
     skipped_window_like: int = 0
     skipped_unnameable: int = 0
+    skipped_errors: int = 0
 
 
 def _safe_str(element, attr: str) -> str:
@@ -111,159 +108,183 @@ def _make_fingerprint(element, rect: Tuple[int, int, int, int]) -> Fingerprint:
     )
 
 
-class DiscoveryIndex:
-    """Spatial index of interactable elements for click-to-selector mapping."""
+def _walk(
+    parent,
+    out: List[DiscoveredElement],
+    stats: SnapshotStats,
+    depth: int,
+    max_depth: int,
+    window_title: str = "",
+    window_pid: int = 0,
+    window_area: int = 0,
+) -> None:
+    if depth > max_depth:
+        return
+    try:
+        children = parent.GetChildren()
+    except Exception:
+        return
 
-    def __init__(self, max_depth: int = DEFAULT_MAX_DEPTH) -> None:
-        self._max_depth = max_depth
-        self._elements: List[DiscoveredElement] = []
-        self._last_build = 0.0
-        self.stats = BuildStats()
-
-    @property
-    def max_depth(self) -> int:
-        return self._max_depth
-
-    @property
-    def elements(self) -> List[DiscoveredElement]:
-        return self._elements
-
-    def build(self, max_depth: Optional[int] = None) -> int:
-        if max_depth is not None:
-            self._max_depth = max_depth
-        t0 = time.monotonic()
-        pythoncom.CoInitialize()
-
-        elements: List[DiscoveredElement] = []
-        stats = BuildStats()
-        desktop = auto.GetRootControl()
-        if desktop is not None:
-            self._walk(desktop, elements, stats, depth=1)
-
-        self._elements = elements
-        self._last_build = time.monotonic()
-        stats.count = len(elements)
-        stats.elapsed_ms = round((time.monotonic() - t0) * 1000, 1)
-        self.stats = stats
-        return len(elements)
-
-    def _walk(
-        self,
-        parent,
-        out: List[DiscoveredElement],
-        stats: BuildStats,
-        depth: int,
-        window_title: str = "",
-        window_pid: int = 0,
-        window_area: int = 0,
-    ) -> None:
-        if depth > self._max_depth:
-            return
+    for child in children:
         try:
-            children = parent.GetChildren()
+            rect = child.BoundingRectangle
         except Exception:
-            return
+            continue
+        if rect is None:
+            continue
+        r = (int(rect.left), int(rect.top), int(rect.right), int(rect.bottom))
+        area = max(0, r[2] - r[0]) * max(0, r[3] - r[1])
 
-        for child in children:
+        title, pid, context_area = window_title, window_pid, window_area
+        if depth == 1:
+            title = _safe_str(child, "Name")
+            pid = _safe_int(child, "ProcessId")
+            context_area = area
+
+        if _is_interactable(child):
             try:
-                rect = child.BoundingRectangle
-            except Exception:
-                continue
-            if rect is None:
-                continue
-            r = (int(rect.left), int(rect.top), int(rect.right), int(rect.bottom))
-            area = max(0, r[2] - r[0]) * max(0, r[3] - r[1])
-
-            title, pid, context_area = window_title, window_pid, window_area
-            if depth == 1:
-                title = _safe_str(child, "Name")
-                pid = _safe_int(child, "ProcessId")
-                context_area = area
-
-            if _is_interactable(child):
                 selector = _build_selector(child)
                 if not selector:
                     stats.skipped_unnameable += 1
                 elif context_area and area >= WINDOW_COVER_FRACTION * context_area:
                     stats.skipped_window_like += 1
                 else:
-                    out.append(
-                        DiscoveredElement(
-                            selector=selector,
-                            rect=r,
-                            fingerprint=_make_fingerprint(child, r),
-                            control_type=_safe_str(child, "ControlTypeName"),
-                            depth=depth,
-                            window_title=title,
-                            window_pid=pid,
-                        )
-                    )
+                    out.append(DiscoveredElement(
+                        selector=selector,
+                        rect=r,
+                        fingerprint=_make_fingerprint(child, r),
+                        control_type=_safe_str(child, "ControlTypeName"),
+                        depth=depth,
+                        window_title=title,
+                        window_pid=pid,
+                    ))
+            except Exception:  # noqa: BLE001 - UIA elements can vanish mid-walk
+                stats.skipped_errors += 1
 
-            self._walk(child, out, stats, depth + 1, title, pid, context_area)
+        _walk(child, out, stats, depth + 1, max_depth, title, pid, context_area)
+
+
+def _rank(elements: List[DiscoveredElement]) -> List[DiscoveredElement]:
+    """Interactive controls first; within a tier, smaller area and deeper win."""
+    keyed = []
+    for element in elements:
+        left, top, right, bottom = element.rect
+        area = (right - left) * (bottom - top)
+        tier = 0 if element.control_type in INTERACTIVE_TYPES else 1
+        keyed.append(((tier, area, -element.depth), element))
+    keyed.sort(key=lambda pair: pair[0])
+    return [element for _, element in keyed]
+
+
+class DiscoveryIndex:
+    """State memory: the full UIA tree captured after the previous click."""
+
+    def __init__(
+        self, max_depth: int = DEFAULT_MAX_DEPTH, log_path: Optional[Path] = None,
+    ) -> None:
+        self.max_depth = max_depth
+        self.log_path = log_path
+        self.elements: List[DiscoveredElement] = []
+        self.stats = SnapshotStats()
+        self.capture_count = 0
+
+    def capture(self, label: str = "") -> int:
+        """Capture every top-level tree into state memory and log it."""
+        pythoncom.CoInitialize()
+        t0 = time.monotonic()
+        elements: List[DiscoveredElement] = []
+        stats = SnapshotStats()
+        desktop = auto.GetRootControl()
+        if desktop is not None:
+            _walk(desktop, elements, stats, depth=1, max_depth=self.max_depth)
+        self.elements = elements
+        self.stats = stats
+        self.stats.count = len(elements)
+        self.stats.elapsed_ms = round((time.monotonic() - t0) * 1000, 1)
+        self.capture_count += 1
+        self._log_snapshot(label)
+        return len(elements)
+
+    def _log_snapshot(self, label: str) -> None:
+        """Append the entire captured tree to the state log."""
+        if self.log_path is None:
+            return
+        try:
+            with self.log_path.open("a", encoding="utf-8") as file:
+                file.write("=" * 78 + "\n")
+                file.write(
+                    f"{datetime.now(timezone.utc).isoformat()}  "
+                    f"capture={self.capture_count}  {label}\n"
+                )
+                file.write(
+                    f"count={self.stats.count} elapsed_ms={self.stats.elapsed_ms} "
+                    f"stats={self.stats}\n"
+                )
+                file.write(f"focused={focused_element()}\n")
+                file.write("tree (one line per captured element):\n")
+                for element in sorted(
+                    self.elements,
+                    key=lambda e: (e.window_title, e.depth, e.rect[1], e.rect[0]),
+                ):
+                    left, top, right, bottom = element.rect
+                    file.write(
+                        f"  {'  ' * max(0, element.depth - 1)}"
+                        f"{element.control_type} "
+                        f"name={element.fingerprint.name[:MAX_NAME_LEN]!r} "
+                        f"id={element.fingerprint.automation_id!r} "
+                        f"class={element.fingerprint.class_name!r} "
+                        f"pid={element.fingerprint.pid} "
+                        f"rect=({left},{top},{right},{bottom}) "
+                        f"depth={element.depth} "
+                        f"window={element.window_title!r} "
+                        f"selector={element.selector!r}\n"
+                    )
+                file.write("\n")
+                file.flush()
+        except OSError:
+            pass
+
+    def candidates_at(
+        self, x: int, y: int, pid: Optional[int] = None,
+    ) -> List[DiscoveredElement]:
+        """Elements under (x, y) in the last captured snapshot, best first."""
+        matches = [
+            element for element in self.elements
+            if (pid is None or element.fingerprint.pid == pid)
+            and element.rect[0] <= x <= element.rect[2]
+            and element.rect[1] <= y <= element.rect[3]
+        ]
+        return _rank(matches)
 
     def find_at(
         self, x: int, y: int, pid: Optional[int] = None,
     ) -> Optional[DiscoveredElement]:
-        """Pick the element a human meant by (x, y), optionally of one process.
-
-        Interactive controls (button, item, edit, ...) win over the decorative
-        child under the same point: a taskbar button contains a 24 px icon, and
-        ``id:Icon`` is not what the human clicked. Within a tier, smallest area
-        wins; ties go to the deeper element.
-        """
-        best: Optional[DiscoveredElement] = None
-        best_key: Optional[Tuple[int, int, int]] = None
-        for el in self._elements:
-            if pid is not None and el.fingerprint.pid != pid:
-                continue
-            left, top, right, bottom = el.rect
-            if left <= x <= right and top <= y <= bottom:
-                area = (right - left) * (bottom - top)
-                tier = 0 if el.control_type in INTERACTIVE_TYPES else 1
-                key = (tier, area, -el.depth)
-                if best_key is None or key < best_key:
-                    best = el
-                    best_key = key
-        return best
-
-    def has_window(self, title: str) -> bool:
-        return any(el.window_title == title for el in self._elements)
+        candidates = self.candidates_at(x, y, pid)
+        return candidates[0] if candidates else None
 
     def visible(self, title: str, limit: int = MAX_VISIBLE) -> List[Dict[str, str]]:
-        """Named controls of one top-level window, top to bottom, deduplicated."""
+        """Named controls of one top-level window in the last snapshot."""
         named = sorted(
-            (el for el in self._elements
-             if el.window_title == title and is_meaningful_name(el.fingerprint.name)),
-            key=lambda el: (el.rect[1], el.rect[0]),
+            (element for element in self.elements
+             if element.window_title == title
+             and is_meaningful_name(element.fingerprint.name)),
+            key=lambda element: (element.rect[1], element.rect[0]),
         )
         out: List[Dict[str, str]] = []
         seen = set()
-        for el in named:
-            key = (el.control_type, el.fingerprint.name)
+        for element in named:
+            key = (element.control_type, element.fingerprint.name)
             if key in seen:
                 continue
             seen.add(key)
             out.append({
-                "control_type": el.control_type,
-                "name": el.fingerprint.name.strip()[:MAX_NAME_LEN],
-                "selector": el.selector,
+                "control_type": element.control_type,
+                "name": element.fingerprint.name.strip()[:MAX_NAME_LEN],
+                "selector": element.selector,
             })
             if len(out) >= limit:
                 break
         return out
-
-    def maybe_refresh(self, min_interval: float = REFRESH_INTERVAL_S) -> bool:
-        """Rebuild at most once per interval. Returns True if it rebuilt."""
-        if time.monotonic() - self._last_build < min_interval:
-            return False
-        self.build()
-        return True
-
-    def refresh(self) -> int:
-        return self.build()
-
-    def __len__(self) -> int:
-        return len(self._elements)
 
 
 def focused_element() -> Optional[Dict[str, Any]]:
@@ -284,4 +305,7 @@ def focused_element() -> Optional[Dict[str, Any]]:
     }
 
 
-__all__ = ["BuildStats", "DiscoveredElement", "DiscoveryIndex", "focused_element"]
+__all__ = [
+    "DEFAULT_MAX_DEPTH", "DiscoveredElement", "DiscoveryIndex",
+    "SnapshotStats", "focused_element",
+]

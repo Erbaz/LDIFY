@@ -256,7 +256,9 @@ For each case:
 
 1. The `scribbles.json` (or just its `recording` and `scribbles` sections).
 2. The `workflows/<id>.json` for any scribble whose selector you doubt —
-   especially the file-item click in Case 1.
+   especially the file-item click in Case 1. Each workflow file now also carries
+   a `workflow` block with its title, description and `prerequisite` (the state
+   that must be available and focused before replay).
 3. Which scribbles you replayed, and whether the screen matched the description.
 4. Anything the model claimed that did not happen.
 

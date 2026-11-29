@@ -4,9 +4,12 @@ One state machine, one clock. Timestamps come from the hook (``t`` / ``ts``),
 not from when the worker dequeues, so double-click detection is not distorted
 by recording latency.
 
-A click is recorded as the selector of the interactable element under the
-cursor. A double-click is modeled as an *upgrade* of the first click record
-rather than a second record, so replay does not click twice.
+A click is resolved against the snapshot captured after the previous click —
+the screen state the user was aiming at before this click changes it. After
+recording, a new full-tree snapshot is captured and becomes the state memory
+for the next click. The mouse button goes in ``args.button`` when not left.
+Every position-based click uses ``click_element`` (move, then click); a
+double-click upgrades the first record rather than adding a second one.
 
 Context for extraction rides along on each record: the focused element, the
 foreground window's element when the hit element belongs to another process,
@@ -22,7 +25,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional
 
 from .discovery import DiscoveryIndex
-from .fingerprint import candidate_selectors
+from .fingerprint import INTERACTIVE_TYPES, candidate_selectors
 from .normalize import key_text
 
 DOUBLE_CLICK_S = 0.45
@@ -33,6 +36,23 @@ FocusProvider = Callable[[], Optional[Dict[str, Any]]]
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _candidate_log(elements: List[Any]) -> List[Dict[str, Any]]:
+    """Compact diagnostics for what discovery considered at click time."""
+    out = []
+    for element in elements[:12]:
+        left, top, right, bottom = element.rect
+        out.append({
+            "control_type": element.control_type,
+            "name": element.fingerprint.name,
+            "automation_id": element.fingerprint.automation_id,
+            "rect": [left, top, right, bottom],
+            "area": (right - left) * (bottom - top),
+            "depth": element.depth,
+            "tier": 0 if element.control_type in INTERACTIVE_TYPES else 1,
+        })
+    return out
 
 
 @dataclass
@@ -49,6 +69,8 @@ class Record:
     visible: Optional[List[Dict[str, Any]]] = None
     redacted: bool = False
     updated: bool = False
+    lag_ms: float = 0.0
+    diagnostics: Dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -58,6 +80,13 @@ class _Pending:
     button: str
     t: float
     ts: str
+    # Captured on mouse-down, before the click changes the UI.
+    resolved: bool = False
+    element: Optional[Any] = None
+    candidates: List[str] = field(default_factory=list)
+    foreground: Optional[Dict[str, Any]] = None
+    visible: Optional[List[Dict[str, Any]]] = None
+    diagnostics: Dict[str, Any] = field(default_factory=dict)
 
 
 class Recorder:
@@ -69,7 +98,6 @@ class Recorder:
         self._pending: Optional[_Pending] = None
         self._last_click: Optional[tuple] = None
         self._last_title: Optional[str] = None
-        self._index_stale = False
         self._records: List[Record] = []
 
     # -- events -------------------------------------------------------------
@@ -77,12 +105,32 @@ class Recorder:
     def on_mouse_down(
         self, x: int, y: int, button: str = "left",
         t: Optional[float] = None, ts: str = "",
+        window: Optional[Dict[str, Any]] = None,
     ) -> None:
         self._pending = _Pending(
             x=x, y=y, button=button,
             t=time.monotonic() if t is None else t,
             ts=ts or _now_iso(),
         )
+        # Resolve while the screen still shows what the user aimed at. A click
+        # can close the window or replace the control before mouse-up arrives.
+        if window is not None:
+            self._pending.visible = self._window_context(window)
+            found = self._index.candidates_at(x, y)
+            self._pending.element = found[0] if found else None
+            self._pending.candidates = (
+                candidate_selectors(self._pending.element.fingerprint)
+                if self._pending.element else []
+            )
+            self._pending.foreground = self._foreground_alternative(
+                self._pending, self._pending.element, window,
+            )
+            if (
+                self._pending.element is None
+                or self._pending.element.control_type == "DocumentControl"
+            ):
+                self._pending.diagnostics["candidates"] = _candidate_log(found)
+            self._pending.resolved = True
 
     def on_mouse_up(
         self, x: int, y: int, button: str = "left",
@@ -104,10 +152,12 @@ class Recorder:
                 record.args["double_click"] = True
                 record.updated = True
                 self._last_click = None
+                self.capture_state(f"after action {len(self._records)} (double-click upgrade)")
                 return record
 
         record = self._resolve(pending, window)
         self._records.append(record)
+        self.capture_state(f"after action {len(self._records)}")
         self._last_click = (
             (record, pending.t, pending.x, pending.y, pending.button)
             if record.tool == "click_element"
@@ -172,10 +222,16 @@ class Recorder:
                 window=window,
             )
         self._records.append(record)
-        self._index_stale = True
         return record
 
     # -- records ------------------------------------------------------------
+
+    def capture_state(self, label: str = "") -> None:
+        """Save the post-click UIA trees as the state for the next click."""
+        try:
+            self._index.capture(label)
+        except Exception:  # noqa: BLE001 - recording must survive UIA failures
+            pass
 
     def _focused(self) -> Optional[Dict[str, Any]]:
         if self._focus is None:
@@ -186,11 +242,7 @@ class Recorder:
             return None
 
     def _element_at(self, x: int, y: int):
-        element = self._index.find_at(x, y)
-        if element is None:
-            self._index.maybe_refresh()
-            element = self._index.find_at(x, y)
-        return element
+        return self._index.find_at(x, y)
 
     def _window_context(
         self, window: Optional[Dict[str, Any]]
@@ -200,8 +252,6 @@ class Recorder:
         if not title or title == self._last_title:
             return None
         self._last_title = title
-        if not self._index.has_window(title):
-            self._index.maybe_refresh()
         return self._index.visible(title) or None
 
     def _foreground_alternative(
@@ -224,36 +274,29 @@ class Recorder:
     def _resolve(
         self, pending: _Pending, window: Optional[Dict[str, Any]]
     ) -> Record:
-        if self._index_stale:
-            # Scrolling moves items without changing any rect the index already
-            # holds, so a hit on the old snapshot is the container, not the item.
-            self._index.refresh()
-            self._index_stale = False
-        visible = self._window_context(window)
-        element = self._element_at(pending.x, pending.y)
-        candidates = candidate_selectors(element.fingerprint) if element else []
+        if pending.resolved:
+            visible = pending.visible
+            element = pending.element
+            candidates = pending.candidates
+            foreground = pending.foreground
+        else:
+            visible = self._window_context(window)
+            element = self._element_at(pending.x, pending.y)
+            candidates = candidate_selectors(element.fingerprint) if element else []
+            foreground = self._foreground_alternative(pending, element, window)
         base = dict(
             ts=pending.ts or _now_iso(),
             point={"x": pending.x, "y": pending.y},
             element=element.fingerprint.to_dict() if element else None,
             window=window,
             focus=self._focused(),
-            foreground=self._foreground_alternative(pending, element, window),
+            foreground=foreground,
             visible=visible,
         )
 
+        args: Dict[str, Any] = {"double_click": False}
         if pending.button != "left":
-            args: Dict[str, Any] = {"button": pending.button}
-            if candidates:
-                args["selector"] = candidates[0]
-            return Record(
-                tool="mouse_click",
-                args=args,
-                note="mouse_click clicks at the cursor; selector is metadata",
-                **base,
-            )
-
-        args = {"double_click": False}
+            args["button"] = pending.button
         if candidates:
             args["selector"] = candidates[0]
             args["selectors"] = candidates
@@ -261,6 +304,8 @@ class Recorder:
             tool="click_element",
             args=args,
             note="" if candidates else "no interactable element under cursor",
+            lag_ms=round((time.monotonic() - pending.t) * 1000, 1),
+            diagnostics=pending.diagnostics,
             **base,
         )
 

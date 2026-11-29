@@ -46,6 +46,13 @@ class NormalizeTest(unittest.TestCase):
         self.assertTrue(self.by_n[2]["identity_conflict"])
         self.assertEqual(self.by_n[2]["foreground_target"]["name"], "New")
 
+    def test_click_button_is_in_the_transcript(self):
+        f = flow()
+        f["actions"][0]["args"]["button"] = "right"
+        result = normalize(f)
+        self.assertEqual(result["actions"][0]["button"], "right")
+        self.assertEqual(self.by_n[1]["button"], "left")
+
     def test_replayable(self):
         replayable = [n for n, a in self.by_n.items() if a["replayable"]]
         self.assertEqual(replayable, [1, 2, 4, 5, 6, 7, 8, 9])

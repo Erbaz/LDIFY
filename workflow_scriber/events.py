@@ -53,6 +53,10 @@ _WANTED = (
     EVENT_OBJECT_INVOKED,
 )
 
+#: Events that mean a new window or popup is on screen. The watcher refreshes
+#: the state snapshot on these so the next click sees the new tree.
+STATE_EVENTS = (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MENUPOPUPSTART)
+
 _ELEMENT_EVENTS = frozenset({
     EVENT_OBJECT_FOCUS, EVENT_OBJECT_SELECTION, EVENT_OBJECT_INVOKED,
 })
@@ -77,9 +81,11 @@ _acc_types_ready = False
 _PROCESS_NAMES: Dict[int, str] = {}
 
 
-def install(q: Any) -> Tuple[List[int], Any]:
-    """Install the probe hooks. Must run on the thread that pumps messages.
+def install(q: Any, wanted=_WANTED) -> Tuple[List[int], Any]:
+    """Install WinEvent hooks. Must run on the thread that pumps messages.
 
+    ``wanted`` selects which events are enqueued. The watcher always installs
+    at least ``STATE_EVENTS`` so state memory follows window changes.
     Returns ``(hooks, callback)``; keep the callback alive until uninstall.
     """
 
@@ -91,7 +97,7 @@ def install(q: Any) -> Tuple[List[int], Any]:
 
     proc = _WINEVENTPROC(_on_event)
     hooks: List[int] = []
-    for event in _WANTED:
+    for event in wanted:
         hook = _user32.SetWinEventHook(
             event, event, None, proc, 0, 0, WINEVENT_OUTOFCONTEXT,
         )
@@ -303,4 +309,4 @@ class EventReporter:
         self._emit(head + note + inside + "  " + _describe(ctrl))
 
 
-__all__ = ["EventReporter", "install", "uninstall"]
+__all__ = ["EventReporter", "STATE_EVENTS", "install", "uninstall"]

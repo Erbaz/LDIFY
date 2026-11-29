@@ -37,8 +37,17 @@ def _read(path: Path) -> Dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+def _text(value: Any, fallback: str) -> str:
+    """Use a workflow metadata string, falling back to the bundle value."""
+    return value if isinstance(value, str) else fallback
+
+
 def scribbles(library: Path = LIBRARY_DIR) -> List[Scribble]:
-    """Every approved scribble, by recording then in extraction order."""
+    """Every approved scribble, by recording then in extraction order.
+
+    The workflow file is authoritative for title, description and prerequisite;
+    bundles written before the metadata existed still supply a fallback.
+    """
     if not library.is_dir():
         return []
     out: List[Scribble] = []
@@ -49,14 +58,17 @@ def scribbles(library: Path = LIBRARY_DIR) -> List[Scribble]:
             path = rec_dir / item["workflow"]
             if not path.is_file():
                 continue
+            meta = _read(path).get("workflow")
+            if not isinstance(meta, dict):
+                meta = {}
             out.append(Scribble(
                 recording=rec_dir.name,
-                id=item.get("id", path.stem),
-                title=item.get("title", path.stem),
-                description=item.get("description", ""),
+                id=_text(meta.get("id"), item.get("id", path.stem)),
+                title=_text(meta.get("title"), item.get("title", path.stem)),
+                description=_text(meta.get("description"), item.get("description", "")),
                 actions=len(item.get("actions") or []),
                 path=path,
-                requires=item.get("requires", ""),
+                requires=_text(meta.get("prerequisite"), item.get("requires", "")),
             ))
     return out
 
