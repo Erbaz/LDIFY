@@ -14,8 +14,9 @@ from typing import Any, Dict, List, Optional
 from . import __version__
 from .normalize import SELECTOR_TOOLS
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 MAX_DESCRIPTION_LEN = 600
+MAX_REQUIRES_LEN = 200
 
 _ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 
@@ -125,6 +126,12 @@ def _validate_scribble(
     elif len(description) > MAX_DESCRIPTION_LEN:
         errors.append(f"{where}.description must be at most {MAX_DESCRIPTION_LEN} chars")
 
+    requires = scribble.get("requires")
+    if not isinstance(requires, str):
+        errors.append(f'{where}.requires must be a string, "" when it starts from anywhere')
+    elif len(requires) > MAX_REQUIRES_LEN:
+        errors.append(f"{where}.requires must be at most {MAX_REQUIRES_LEN} chars")
+
     actions = _int_list(scribble.get("actions"))
     if actions is None:
         errors.append(f"{where}.actions must be a non-empty list of action ids")
@@ -213,6 +220,7 @@ def describe_scribbles(response: Dict[str, Any]) -> List[Dict[str, Any]]:
             "id": scribble["id"],
             "title": scribble["title"],
             "description": scribble["description"],
+            "requires": scribble["requires"],
             "actions": scribble["actions"],
             "steps": [
                 {"intent": step["intent"], "actions": step["actions"]}

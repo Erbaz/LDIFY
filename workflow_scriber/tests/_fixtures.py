@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 import copy
+import io
+import json
+from pathlib import Path
 from typing import Any, Dict, List
+
+from workflow_scriber.shell.ui import Console
 
 EXPLORER = {"hwnd": 1, "title": "Documents - File Explorer", "class": "CabinetWClass",
             "pid": 100, "process": "explorer.exe"}
@@ -72,6 +77,7 @@ VALID_RESPONSE: Dict[str, Any] = {
             "id": "explorer_create_folder",
             "title": "Create a folder in File Explorer",
             "description": "Opens File Explorer and creates a named folder.",
+            "requires": "",
             "actions": [1, 2, 4, 5, 6, 7, 8],
             "steps": [
                 {"intent": "Open File Explorer", "actions": [1]},
@@ -83,6 +89,7 @@ VALID_RESPONSE: Dict[str, Any] = {
             "id": "open_file_explorer",
             "title": "Open File Explorer",
             "description": "Opens File Explorer from the taskbar.",
+            "requires": "",
             "actions": [1],
             "steps": [{"intent": "Open File Explorer", "actions": [1]}],
         },
@@ -92,3 +99,85 @@ VALID_RESPONSE: Dict[str, Any] = {
 
 def valid_response() -> Dict[str, Any]:
     return copy.deepcopy(VALID_RESPONSE)
+
+
+# --- an extracted library, as extract.write leaves it -------------------------
+
+def library_bundle() -> Dict[str, Any]:
+    return {
+        "schema_version": 4,
+        "recording_id": "case1",
+        "source_flow": "case1.json",
+        "recording": {"title": "Delete a file", "summary": "Opened Explorer, deleted a file."},
+        "annotations": [],
+        "scribbles": [
+            {
+                "id": "explorer_open", "title": "Open File Explorer",
+                "description": "From any state, opens File Explorer from the taskbar.",
+                "requires": "",
+                "actions": [1], "steps": [{"intent": "Open", "actions": [1]}],
+                "workflow": "workflows/explorer_open.json",
+            },
+            {
+                "id": "explorer_delete", "title": "Delete the selected file",
+                "description": "With a file focused in File Explorer, deletes it.",
+                "requires": "File Explorer open and focused, with one file selected.",
+                "actions": [2], "steps": [{"intent": "Delete", "actions": [2]}],
+                "workflow": "workflows/explorer_delete.json",
+            },
+        ],
+    }
+
+
+def library_workflows() -> Dict[str, Dict[str, Any]]:
+    return {
+        "explorer_open": {
+            "session": {"id": "case1/explorer_open"},
+            "actions": [_click(1, "File Explorer")],
+        },
+        "explorer_delete": {
+            "session": {"id": "case1/explorer_delete"},
+            "actions": [_key(2, "{DELETE}")],
+        },
+    }
+
+
+def write_library(root: Path, rec_id: str = "case1") -> Path:
+    """A recording folder with a bundle and both workflow files on disk."""
+    rec_dir = root / rec_id
+    (rec_dir / "workflows").mkdir(parents=True)
+    (rec_dir / "scribbles.json").write_text(
+        json.dumps(library_bundle()), encoding="utf-8"
+    )
+    for sid, flow_data in library_workflows().items():
+        (rec_dir / "workflows" / f"{sid}.json").write_text(
+            json.dumps(flow_data), encoding="utf-8"
+        )
+    return rec_dir
+
+
+# --- test doubles for the two things a cycle must not really touch ------------
+
+class FakeCompleter:
+    """Replies in order and records the prompts it was given."""
+
+    def __init__(self, *replies):
+        self.replies = list(replies)
+        self.calls = []
+
+    def __call__(self, system, user):
+        self.calls.append((system, user))
+        return self.replies.pop(0) if self.replies else "{}"
+
+
+def scripted_console(*answers):
+    """A Console fed fixed answers, plus the stream it writes to."""
+    remaining = list(answers)
+    out = io.StringIO()
+
+    def input_fn(_prompt):
+        if not remaining:
+            raise AssertionError("asked for more input than the test supplied")
+        return remaining.pop(0)
+
+    return Console(input_fn=input_fn, output=out), out

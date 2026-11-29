@@ -77,7 +77,7 @@ class ExtractTest(unittest.TestCase):
         self.assertEqual(len(llm.calls), 2)
         message = str(caught.exception)
         self.assertIn("no valid answer in 2 attempts", message)
-        self.assertIn("the answer contains no JSON object", message)
+        self.assertIn("scribbles must be a non-empty list", message)
 
 
 class WriteTest(unittest.TestCase):

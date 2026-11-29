@@ -116,7 +116,8 @@ class Recorder:
         return record
 
     def on_key(
-        self, name: str, mods: frozenset = frozenset(), ts: str = ""
+        self, name: str, mods: frozenset = frozenset(), ts: str = "",
+        window: Optional[Dict[str, Any]] = None,
     ) -> Optional[Record]:
         from .win32_input import _MODIFIER_NAMES, _sendkeys
 
@@ -130,6 +131,7 @@ class Recorder:
             args={"key": "" if redacted else key},
             note="redacted: typed into a password field" if redacted else "",
             ts=ts or _now_iso(),
+            window=window,
             focus=focus,
             redacted=redacted,
         )
@@ -138,7 +140,7 @@ class Recorder:
 
     def on_scroll(
         self, x: int, y: int, delta: int, horizontal: bool = False,
-        ts: str = "",
+        ts: str = "", window: Optional[Dict[str, Any]] = None,
     ) -> Record:
         if horizontal:
             direction = "right" if delta > 0 else "left"
@@ -153,6 +155,7 @@ class Recorder:
                 note="no interactable element under cursor",
                 ts=ts or _now_iso(),
                 point={"x": x, "y": y},
+                window=window,
             )
         else:
             candidates = candidate_selectors(element.fingerprint)
@@ -166,6 +169,7 @@ class Recorder:
                 ts=ts or _now_iso(),
                 point={"x": x, "y": y},
                 element=element.fingerprint.to_dict(),
+                window=window,
             )
         self._records.append(record)
         self._index_stale = True

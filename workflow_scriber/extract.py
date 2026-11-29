@@ -136,4 +136,18 @@ def write(extraction: Extraction, out_dir: Path) -> None:
         _write_json(workflows_dir / f"{sid}.json", workflow)
 
 
-__all__ = ["LIBRARY_DIR", "Extraction", "recording_id", "parse_response", "extract", "write"]
+def extract_file(
+    flow_path: Path, complete: Completer, model: str = "",
+) -> Tuple[Path, Extraction]:
+    """Extract one recording into the library and return the folder written."""
+    flow = json.loads(flow_path.read_text(encoding="utf-8"))
+    out_dir = LIBRARY_DIR / recording_id(flow_path)
+    result = extract(flow, out_dir.name, flow_path.name, complete, model=model)
+    write(result, out_dir)
+    return out_dir, result
+
+
+__all__ = [
+    "LIBRARY_DIR", "Extraction", "recording_id", "parse_response", "extract",
+    "extract_file", "write",
+]

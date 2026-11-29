@@ -89,6 +89,22 @@ class ValidateTest(unittest.TestCase):
         self.first["description"] = "x" * 601
         self.assertError("at most 600 chars")
 
+    def test_missing_requires(self):
+        del self.first["requires"]
+        self.assertError("requires must be a string")
+
+    def test_non_string_requires(self):
+        self.first["requires"] = ["File Explorer open"]
+        self.assertError("requires must be a string")
+
+    def test_long_requires(self):
+        self.first["requires"] = "x" * 201
+        self.assertError("at most 200 chars")
+
+    def test_empty_requires_is_valid(self):
+        self.first["requires"] = ""
+        self.assertEqual(self.errors(), [])
+
 
 class ContextCardTest(unittest.TestCase):
     def test_drops_empty_fields_and_marks_unreplayable(self):
@@ -115,9 +131,16 @@ class MaterializeTest(unittest.TestCase):
 
     def test_no_extra_fields(self):
         self.assertEqual(set(self.scribbles[0]), {
-            "id", "title", "description", "actions", "steps", "workflow",
+            "id", "title", "description", "requires", "actions", "steps", "workflow",
         })
         self.assertEqual(set(self.scribbles[0]["steps"][0]), {"intent", "actions"})
+
+    def test_requires_is_carried_through(self):
+        response = valid_response()
+        response["scribbles"][0]["requires"] = "File Explorer open on a folder."
+        self.assertEqual(
+            describe_scribbles(response)[0]["requires"], "File Explorer open on a folder."
+        )
 
     def test_workflow_is_renumbered_subset(self):
         wf = workflow_flow(self.scribbles[0], self.flow, "rec", "rec.json")

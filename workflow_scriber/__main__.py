@@ -4,43 +4,25 @@
     python -m workflow_scriber watch -o myflow.json   # recorded_flows/myflow.json
     python -m workflow_scriber extract                # newest recording
     python -m workflow_scriber extract myflow.json    # workflow_scriber/library/myflow/
+
+``python -m workflow_scriber.shell`` runs these steps as an interactive loop.
 """
 
 from __future__ import annotations
 
 import argparse
 import sys
-from datetime import datetime
-from pathlib import Path
 from typing import List, Optional
 
 from . import RECORDED_FLOWS_DIR
-
-
-def _flow_path(name: Optional[str]) -> Path:
-    if not name:
-        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        return RECORDED_FLOWS_DIR / f"workflow_{stamp}.json"
-    path = Path(name)
-    if path.is_absolute() or path.parent != Path("."):
-        return path
-    return RECORDED_FLOWS_DIR / path
-
-
-def _latest_flow() -> Optional[Path]:
-    """Newest recording; replay's pruned ``*.replayed.json`` copies are not recordings."""
-    recordings = [
-        path for path in RECORDED_FLOWS_DIR.glob("*.json")
-        if not path.name.endswith(".replayed.json")
-    ]
-    return max(recordings, key=lambda path: path.stat().st_mtime, default=None)
+from .flows import flow_path, latest_flow
 
 
 def cmd_watch(args: argparse.Namespace) -> int:
     from .watcher import watch
 
     return watch(
-        _flow_path(args.out),
+        flow_path(args.out),
         max_depth=args.max_depth,
         quiet=args.quiet,
         events=args.events,
@@ -48,29 +30,21 @@ def cmd_watch(args: argparse.Namespace) -> int:
 
 
 def cmd_extract(args: argparse.Namespace) -> int:
-    import json
-
-    from .extract import LIBRARY_DIR, extract, recording_id, write
+    from .extract import extract_file
     from .llm import make_completer
 
-    if args.flow:
-        flow_path = _flow_path(args.flow)
-    else:
-        flow_path = _latest_flow()
-        if flow_path is None:
-            print(f"No recordings in {RECORDED_FLOWS_DIR}. Run watch first.")
-            return 1
-    flow = json.loads(flow_path.read_text(encoding="utf-8"))
-    out_dir = LIBRARY_DIR / recording_id(flow_path)
+    path = flow_path(args.flow) if args.flow else latest_flow()
+    if path is None:
+        print(f"No recordings in {RECORDED_FLOWS_DIR}. Run watch first.")
+        return 1
 
     complete, model = make_completer()
-    print(f"Asking {model} for scribbles in {flow_path.name} ...")
+    print(f"Asking {model} for scribbles in {path.name} ...")
     try:
-        result = extract(flow, out_dir.name, flow_path.name, complete, model=model)
+        out_dir, result = extract_file(path, complete, model)
     except ValueError as exc:
         print(f"No scribbles written.\n{exc}")
         return 1
-    write(result, out_dir)
 
     print(f"Wrote {out_dir}")
     for scribble in result.bundle["scribbles"]:

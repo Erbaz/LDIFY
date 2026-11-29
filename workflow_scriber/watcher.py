@@ -57,6 +57,11 @@ from .win32_input import (
 
 _PROCESS_NAMES: Dict[int, str] = {}
 
+# Stop combo, seen by the low-level keyboard hook whatever window has focus.
+STOP_VK = 0x7B  # F12
+STOP_MODS = frozenset({"ctrl", "alt", "shift"})
+STOP_COMBO = "Ctrl+Alt+Shift+F12"
+
 
 def _iso() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -123,11 +128,13 @@ def _worker(
                     x, y, button, t, ts, _with_process(fg)
                 )
             elif kind == "scroll":
-                _, x, y, delta, horizontal, ts = event
-                record = recorder.on_scroll(x, y, delta, horizontal, ts)
+                _, x, y, delta, horizontal, ts, fg = event
+                record = recorder.on_scroll(
+                    x, y, delta, horizontal, ts, _with_process(fg)
+                )
             elif kind == "key":
-                _, name, mods, ts = event
-                record = recorder.on_key(name, mods, ts)
+                _, name, mods, ts, fg = event
+                record = recorder.on_key(name, mods, ts, _with_process(fg))
         except Exception as exc:
             if not quiet:
                 print(f"  ! worker error: {exc}", flush=True)
@@ -225,7 +232,9 @@ def watch(
             f"{index.stats.elapsed_ms:.0f} ms (depth {max_depth})",
             flush=True,
         )
-        print("Watching. Do your thing; Ctrl+C to stop.", flush=True)
+        print(
+            f"Watching. Do your thing; {STOP_COMBO} or Ctrl+C to stop.", flush=True
+        )
         print(f"Writing {out}", flush=True)
         print("", flush=True)
 
@@ -244,10 +253,6 @@ def watch(
 
     def _request_stop(signum, frame):
         stop.set()
-
-    signal.signal(signal.SIGINT, _request_stop)
-    if hasattr(signal, "SIGBREAK"):
-        signal.signal(signal.SIGBREAK, _request_stop)
 
     def _mouse_proc(n_code, w_param, l_param):
         if n_code == HC_ACTION:
@@ -271,9 +276,9 @@ def watch(
                 }[w_param]
                 q.put(("mouse_up", x, y, button, time.monotonic(), _iso(), _foreground()))
             elif w_param == WM_MOUSEWHEEL:
-                q.put(("scroll", x, y, _wheel_delta(info.mouseData), False, _iso()))
+                q.put(("scroll", x, y, _wheel_delta(info.mouseData), False, _iso(), _foreground()))
             elif w_param == WM_MOUSEHWHEEL:
-                q.put(("scroll", x, y, _wheel_delta(info.mouseData), True, _iso()))
+                q.put(("scroll", x, y, _wheel_delta(info.mouseData), True, _iso(), _foreground()))
         return _user32.CallNextHookEx(None, n_code, w_param, l_param)
 
     def _key_proc(n_code, w_param, l_param):
@@ -282,7 +287,11 @@ def watch(
             if info.flags & LLKHF_INJECTED:
                 return _user32.CallNextHookEx(None, n_code, w_param, l_param)
             if w_param in (WM_KEYDOWN, WM_SYSKEYDOWN):
-                q.put(("key", _base_name(info.vkCode), _current_mods(), _iso()))
+                mods = _current_mods()
+                if info.vkCode == STOP_VK and mods == STOP_MODS:
+                    stop.set()
+                    return 1  # swallowed: the combo stops the watcher, not the app
+                q.put(("key", _base_name(info.vkCode), mods, _iso(), _foreground()))
         return _user32.CallNextHookEx(None, n_code, w_param, l_param)
 
     mouse_proc = _HOOKPROC(_mouse_proc)
@@ -309,6 +318,15 @@ def watch(
                 flush=True,
             )
 
+    # Rebuilt every cycle, and handed back afterwards so Ctrl+C keeps working
+    # for whatever called watch (the shell's prompts, or the CLI).
+    stop_signals = [signal.SIGINT]
+    if hasattr(signal, "SIGBREAK"):
+        stop_signals.append(signal.SIGBREAK)
+    previous = [(sig, signal.getsignal(sig)) for sig in stop_signals]
+    for sig in stop_signals:
+        signal.signal(sig, _request_stop)
+
     msg = wintypes.MSG()
     try:
         while not stop.is_set():
@@ -320,6 +338,8 @@ def watch(
     except KeyboardInterrupt:
         pass
     finally:
+        for sig, handler in previous:
+            signal.signal(sig, handler)
         if event_hooks:
             from .events import uninstall
 

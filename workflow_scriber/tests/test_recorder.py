@@ -139,6 +139,21 @@ class RecorderContextTest(unittest.TestCase):
         recorder = Recorder(self.index)
         self.assertIsNone(recorder.on_key("a", frozenset(), ts="ts").focus)
 
+    def test_window_recorded_on_keys_and_scrolls(self):
+        key = self.recorder.on_key("a", frozenset(), ts="ts", window=EXPLORER)
+        scroll = self.recorder.on_scroll(100, 40, -1, ts="ts", window=EXPLORER)
+        self.assertEqual(key.window, EXPLORER)
+        self.assertEqual(scroll.window, EXPLORER)
+
+    def test_window_recorded_on_a_scroll_that_hits_nothing(self):
+        scroll = self.recorder.on_scroll(500, 500, -1, ts="ts", window=EXPLORER)
+        self.assertIsNone(scroll.element)
+        self.assertEqual(scroll.window, EXPLORER)
+
+    def test_window_is_optional(self):
+        self.assertIsNone(self.recorder.on_key("a", frozenset(), ts="ts").window)
+        self.assertIsNone(self.recorder.on_scroll(100, 40, -1, ts="ts").window)
+
     def test_scroll_rebuilds_index_before_next_click(self):
         self.recorder.on_scroll(100, 40, -1, ts="ts")
         self.assertEqual(self.index.refreshes, 0)
