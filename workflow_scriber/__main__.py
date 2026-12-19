@@ -55,7 +55,7 @@ def cmd_extract(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    from .discovery import DEFAULT_MAX_DEPTH
+    from .snapshot import DEFAULT_MAX_DEPTH
 
     parser = argparse.ArgumentParser(
         prog="workflow_scriber",

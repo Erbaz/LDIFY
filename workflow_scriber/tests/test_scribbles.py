@@ -1,10 +1,13 @@
 import unittest
 
+from workflow_scriber.card import context_card
+from workflow_scriber.fingerprint import Fingerprint
+from workflow_scriber.identity import identity_of
+from workflow_scriber.materialize import describe_scribbles, workflow_flow
 from workflow_scriber.normalize import normalize
-from workflow_scriber.scribbles import (
-    context_card, describe_scribbles, validate, workflow_flow,
-)
+from workflow_scriber.snapshot import DiscoveredElement
 from workflow_scriber.tests._fixtures import flow, valid_response
+from workflow_scriber.validate import validate
 
 
 class ValidateTest(unittest.TestCase):
@@ -131,7 +134,8 @@ class MaterializeTest(unittest.TestCase):
 
     def test_no_extra_fields(self):
         self.assertEqual(set(self.scribbles[0]), {
-            "id", "title", "description", "requires", "actions", "steps", "workflow",
+            "id", "title", "description", "requires", "start_state", "end_state",
+            "actions", "identify", "steps", "workflow",
         })
         self.assertEqual(set(self.scribbles[0]["steps"][0]), {"intent", "actions"})
 
@@ -153,6 +157,8 @@ class MaterializeTest(unittest.TestCase):
             "title": "Create a folder in File Explorer",
             "description": "Opens File Explorer and creates a named folder.",
             "prerequisite": "",
+            "start_state": self.scribbles[0]["start_state"],
+            "end_state": self.scribbles[0]["end_state"],
         })
         self.assertNotIn("visible", wf["actions"][0])
         self.assertNotIn("pruned", wf["session"])
@@ -172,6 +178,151 @@ class MaterializeTest(unittest.TestCase):
         self.flow["session"]["pruned"] = True
         wf = workflow_flow(self.scribbles[1], self.flow, "rec", "rec.replayed.json")
         self.assertTrue(wf["session"]["pruned"])
+
+
+class IdentifyTest(unittest.TestCase):
+    """The property the LLM chooses for an ambiguous click decides the selector."""
+
+    def setUp(self):
+        self.normalized = normalize(profile_flow())
+        self.by_n = {a["n"]: a for a in self.normalized["actions"]}
+        self.response = _profile_response(identify=[{"action": 1, "by": ["name"]}])
+
+    def errors(self):
+        return validate(self.response, self.normalized)
+
+    def assertError(self, fragment):
+        found = self.errors()
+        self.assertTrue(any(fragment in e for e in found), found)
+
+    def test_card_click_is_reported_as_ambiguous(self):
+        identity = self.by_n[1]["identity"]
+        self.assertEqual(identity["shared"], {"automation_id": 5})
+        self.assertEqual(identity["unique"], ["name"])
+
+    def test_values_reach_the_prompt_in_full(self):
+        self.assertEqual(self.by_n[1]["identity"]["values"]["name"], WORK)
+        self.assertEqual(self.by_n[1]["selector"], "id:profileCardButton")
+
+    def test_choice_that_is_valid(self):
+        self.assertEqual(self.errors(), [])
+
+    def test_missing_choice_is_rejected(self):
+        self.response["scribbles"][0]["identify"] = []
+        self.assertError("identify must name the properties that distinguish action(s) [1]")
+
+    def test_key_press_needs_no_choice(self):
+        self.response["scribbles"][0]["actions"] = [2]
+        self.response["scribbles"][0]["steps"] = [{"intent": "Confirm", "actions": [2]}]
+        self.response["scribbles"][0]["identify"] = []
+        self.assertEqual(self.errors(), [])
+
+    def test_choice_for_another_action_is_rejected(self):
+        self.response["scribbles"][0]["identify"] = [{"action": 7, "by": ["name"]}]
+        self.assertError("is not an action of this scribble")
+
+    def test_duplicate_choice_is_rejected(self):
+        self.response["scribbles"][0]["identify"].append({"action": 1, "by": ["name"]})
+        self.assertError("for action 1 twice")
+
+    def test_choice_on_a_key_press_is_rejected(self):
+        self.response["scribbles"][0]["identify"] = [{"action": 2, "by": ["name"]}]
+        self.assertError("it reaches no element")
+
+    def test_shared_attribute_alone_is_rejected(self):
+        self.response["scribbles"][0]["identify"] = [{"action": 1, "by": ["automation_id"]}]
+        self.assertError("still matches 5 recorded elements")
+
+    def test_unknown_property_is_rejected(self):
+        self.response["scribbles"][0]["identify"] = [{"action": 1, "by": ["title"]}]
+        self.assertError("unknown properties")
+
+    def test_materialized_selector_leads_with_the_choice(self):
+        scribble = describe_scribbles(self.response)[0]
+        self.assertEqual(scribble["identify"], [{"action": 1, "by": ["name"]}])
+        wf = workflow_flow(scribble, profile_flow(), "rec", "rec.json")
+        args = wf["actions"][0]["args"]
+        self.assertEqual(args["selector"], f"name:{WORK}")
+        self.assertEqual(args["selectors"], [
+            f"name:{WORK}", f"name:{WORK},id:profileCardButton", "id:profileCardButton",
+        ])
+        self.assertEqual(args["identify_by"], ["name"])
+
+    def test_evidence_is_dropped_from_the_workflow(self):
+        wf = workflow_flow(describe_scribbles(self.response)[0], profile_flow(), "rec", "rec.json")
+        identity = wf["actions"][0]["identity"]
+        self.assertNotIn("rivals", identity)
+        self.assertNotIn("values", identity)
+        self.assertEqual(identity["shared"], {"automation_id": 5})
+
+    def test_recorded_evidence_ranks_candidates_without_a_choice(self):
+        """An older bundle with no identify block still gets the ambiguity re-ranked."""
+        response = _profile_response(identify=[])
+        scribble = describe_scribbles(response)[0]
+        self.assertEqual(scribble["identify"], [])
+        args = workflow_flow(scribble, profile_flow(), "rec", "rec.json")["actions"][0]["args"]
+        self.assertEqual(args["selector"], f"name:{WORK}")
+
+    def test_source_flow_untouched(self):
+        workflow_flow(describe_scribbles(self.response)[0], profile_flow(), "rec", "rec.json")
+        source = profile_flow()["actions"][0]["args"]
+        self.assertEqual(source["selector"], "id:profileCardButton")
+
+
+CARDS = [
+    DiscoveredElement(
+        selector="id:profileCardButton", rect=(0, 0, 9, 9), depth=3,
+        fingerprint=Fingerprint("ButtonControl", f"Open {who} profile",
+                                "profileCardButton", "", (0, 0, 9, 9), 300, False),
+        control_type="ButtonControl", window_title="Google Chrome", window_pid=300,
+        path=f"/1/{i}",
+    )
+    for i, who in enumerate(["Erbaz", "erbaz prog", "Personal", "Work", "Your Chrome"])
+]
+WORK = "Open Work profile"
+_STATE = {"summary": "Chrome profile chooser.", "windows": [], "focus": None, "elements": []}
+
+
+def profile_flow():
+    """The action a recorder writes for the Work card: element dict, facts from the tree."""
+    work = CARDS[3]
+    return {
+        "session": {"id": "s_profiles", "started": "2026-12-18T09:00:00+00:00"},
+        "actions": [
+            {"n": 1, "ts": "2026-12-18T09:00:01+00:00", "tool": "click_element",
+             "args": {"double_click": False, "selector": "id:profileCardButton",
+                      "selectors": ["id:profileCardButton", f"name:{WORK}"]},
+             "point": {"x": 5, "y": 5}, "element": work.fingerprint.to_dict(),
+             "identity": identity_of(work, CARDS), "state_before": _STATE,
+             "state_after": _STATE},
+            {"n": 2, "ts": "2026-12-18T09:00:02+00:00", "tool": "press_key",
+             "args": {"key": "{ENTER}"}},
+        ],
+    }
+
+
+def _profile_response(identify):
+    return {
+        "recording": {"title": "Open a Chrome profile", "summary": "Picked the Work profile."},
+        "annotations": [
+            {"action": 1, "observed": "Clicked the Work profile card.", "purpose": "Choose it."},
+            {"action": 2, "observed": "Pressed Enter.", "purpose": ""},
+        ],
+        "scribbles": [{
+            "id": "chrome_open_work_profile",
+            "title": "Open the Work Chrome profile",
+            "description": "From the profile chooser, opens the Work profile window.",
+            "requires": "",
+            "start_state": _STATE,
+            "end_state": _STATE,
+            "actions": [1, 2],
+            "identify": identify,
+            "steps": [
+                {"intent": "Choose the profile", "actions": [1]},
+                {"intent": "Confirm", "actions": [2]},
+            ],
+        }],
+    }
 
 
 if __name__ == "__main__":

@@ -27,9 +27,11 @@ import win32gui
 import win32process
 
 from . import __version__
-from .discovery import DEFAULT_MAX_DEPTH, DiscoveryIndex, focused_element
+from .discovery import DiscoveryIndex
 from .events import STATE_EVENTS, _NAMES
 from .recorder import Record, Recorder
+from .snapshot import DEFAULT_MAX_DEPTH
+from .state import focused_element
 from .win32_input import (
     HC_ACTION,
     LLKHF_INJECTED,
@@ -172,6 +174,11 @@ def _print_record(record: Record, n: int) -> None:
         detail = record.args.get("key", "")
     else:
         detail = record.args.get("selector", record.args.get("direction", ""))
+    shared = (record.identity or {}).get("shared") or {}
+    if shared:
+        detail += "  [" + ", ".join(
+            f"{prop} also matches {n - 1}" for prop, n in sorted(shared.items())
+        ) + "]"
     print(
         f"[{n:>3}] {record.tool:<14} {detail}"
         + (f"  {record.note}" if record.note else ""),
@@ -201,6 +208,9 @@ def _write_session(
             ("focus", record.focus),
             ("foreground", record.foreground),
             ("visible", record.visible),
+            ("state_before", record.state_before),
+            ("state_after", record.state_after),
+            ("identity", record.identity),
             ("redacted", record.redacted),
         ):
             if value:
@@ -232,6 +242,7 @@ def watch(
     index = DiscoveryIndex(max_depth=max_depth, log_path=state_log)
     count = index.capture("startup")
     recorder = Recorder(index, focus=focused_element)
+    recorder.start_polling()
 
     started = _iso()
     session_id = "s_" + datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -360,6 +371,8 @@ def watch(
         _user32.UnhookWindowsHookEx(mouse_hook)
         q.put(None)
         worker.join(timeout=30.0)
+        recorder.stop_polling()
+        recorder.capture_state("final")
         records = recorder.flush()
         _write_session(records, out, session_id, started)
         print("", flush=True)

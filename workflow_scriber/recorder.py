@@ -19,6 +19,7 @@ characters are redacted while a password field has focus.
 
 from __future__ import annotations
 
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -26,10 +27,13 @@ from typing import Any, Callable, Dict, List, Optional
 
 from .discovery import DiscoveryIndex
 from .fingerprint import INTERACTIVE_TYPES, candidate_selectors
+from .identity import identity_of, is_ambiguous
 from .normalize import key_text
+from .state import state_summary
 
 DOUBLE_CLICK_S = 0.45
 DOUBLE_CLICK_PX = 6
+POLL_INTERVAL_S = 4.0
 
 FocusProvider = Callable[[], Optional[Dict[str, Any]]]
 
@@ -71,6 +75,9 @@ class Record:
     updated: bool = False
     lag_ms: float = 0.0
     diagnostics: Dict[str, Any] = field(default_factory=dict)
+    state_before: Optional[Dict[str, Any]] = None
+    state_after: Optional[Dict[str, Any]] = None
+    identity: Optional[Dict[str, Any]] = None
 
 
 @dataclass
@@ -87,11 +94,14 @@ class _Pending:
     foreground: Optional[Dict[str, Any]] = None
     visible: Optional[List[Dict[str, Any]]] = None
     diagnostics: Dict[str, Any] = field(default_factory=dict)
+    state_before: Optional[Dict[str, Any]] = None
+    identity: Dict[str, Any] = field(default_factory=dict)
 
 
 class Recorder:
     def __init__(
         self, index: DiscoveryIndex, focus: Optional[FocusProvider] = None,
+        poll_interval: float = POLL_INTERVAL_S,
     ) -> None:
         self._index = index
         self._focus = focus
@@ -99,6 +109,44 @@ class Recorder:
         self._last_click: Optional[tuple] = None
         self._last_title: Optional[str] = None
         self._records: List[Record] = []
+        self._poll_interval = poll_interval
+        self._poll_stop = threading.Event()
+        self._poll_thread: Optional[threading.Thread] = None
+        self.state_history: List[Dict[str, Any]] = []
+        self._last_poll_summary: Optional[Dict[str, Any]] = None
+
+    # -- polling -------------------------------------------------------------
+
+    def start_polling(self) -> None:
+        """Update state memory every few seconds, without a user action."""
+        if self._poll_thread is not None:
+            return
+        self._poll_stop.clear()
+        self._poll_thread = threading.Thread(target=self._poll_loop, daemon=True)
+        self._poll_thread.start()
+
+    def stop_polling(self) -> None:
+        """Stop the poller and wait briefly for it to finish."""
+        self._poll_stop.set()
+        if self._poll_thread is not None:
+            self._poll_thread.join(timeout=self._poll_interval + 1.0)
+            self._poll_thread = None
+
+    def _poll_loop(self) -> None:
+        try:
+            import pythoncom
+            pythoncom.CoInitialize()
+        except Exception:  # noqa: BLE001 - COM may already be initialised
+            pass
+        while not self._poll_stop.wait(self._poll_interval):
+            try:
+                self._index.capture("poll")
+                summary = state_summary(self._index)
+                if summary != self._last_poll_summary:
+                    self._last_poll_summary = summary
+                    self.state_history.append(summary)
+            except Exception:  # noqa: BLE001 - polling must never stop recording
+                pass
 
     # -- events -------------------------------------------------------------
 
@@ -116,11 +164,20 @@ class Recorder:
         # can close the window or replace the control before mouse-up arrives.
         if window is not None:
             self._pending.visible = self._window_context(window)
+            self._pending.state_before = state_summary(self._index)
             found = self._index.candidates_at(x, y)
             self._pending.element = found[0] if found else None
             self._pending.candidates = (
                 candidate_selectors(self._pending.element.fingerprint)
                 if self._pending.element else []
+            )
+            # candidates_at only sees what is under the cursor, so it cannot
+            # notice a sibling that shares this element's AutomationId. The
+            # whole snapshot can, and replay needs that to not trust an id
+            # that matches the first of five profile cards.
+            self._pending.identity = (
+                identity_of(self._pending.element, self._index.elements)
+                if self._pending.element else {}
             )
             self._pending.foreground = self._foreground_alternative(
                 self._pending, self._pending.element, window,
@@ -220,6 +277,7 @@ class Recorder:
                 point={"x": x, "y": y},
                 element=element.fingerprint.to_dict(),
                 window=window,
+                identity=identity_of(element, self._index.elements) or None,
             )
         self._records.append(record)
         return record
@@ -227,9 +285,12 @@ class Recorder:
     # -- records ------------------------------------------------------------
 
     def capture_state(self, label: str = "") -> None:
-        """Save the post-click UIA trees as the state for the next click."""
+        """Save the post-click trees and attach them to the last action."""
         try:
             self._index.capture(label)
+            summary = state_summary(self._index)
+            if self._records:
+                self._records[-1].state_after = summary
         except Exception:  # noqa: BLE001 - recording must survive UIA failures
             pass
 
@@ -279,11 +340,15 @@ class Recorder:
             element = pending.element
             candidates = pending.candidates
             foreground = pending.foreground
+            identity = pending.identity
         else:
             visible = self._window_context(window)
             element = self._element_at(pending.x, pending.y)
             candidates = candidate_selectors(element.fingerprint) if element else []
             foreground = self._foreground_alternative(pending, element, window)
+            identity = (
+                identity_of(element, self._index.elements) if element else {}
+            )
         base = dict(
             ts=pending.ts or _now_iso(),
             point={"x": pending.x, "y": pending.y},
@@ -292,6 +357,7 @@ class Recorder:
             focus=self._focused(),
             foreground=foreground,
             visible=visible,
+            identity=identity or None,
         )
 
         args: Dict[str, Any] = {"double_click": False}
@@ -306,6 +372,7 @@ class Recorder:
             note="" if candidates else "no interactable element under cursor",
             lag_ms=round((time.monotonic() - pending.t) * 1000, 1),
             diagnostics=pending.diagnostics,
+            state_before=pending.state_before,
             **base,
         )
 

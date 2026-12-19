@@ -1,0 +1,20 @@
+sequenceDiagram
+    autonumber
+    actor U as User
+    participant R as desktop
+    participant C as code
+    participant M as LLM
+
+    U->>R: performs the flow once
+    R->>C: raw actions, only what happened
+    C->>M: a card of those facts
+    Note over C,M: the only guessing step: where one capability<br/>begins and ends, its name, its state
+    loop at most 2 answers
+        M->>C: scribbles
+        C->>M: errors found while validating
+    end
+    C->>C: copies the recorded actions into workflows
+    C->>M: given these selectors and keys,<br/>what will replay do?
+    M->>U: a plain description and what to watch out for
+    U->>C: keeps the scribbles it wants
+    U->>R: replay, only after saying the starting state is on screen

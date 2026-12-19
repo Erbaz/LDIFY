@@ -1,0 +1,78 @@
+flowchart TD
+    REC["recording<br/>recorded_flows/name.json<br/>tool, args, window, focus,<br/>state_before, state_after"]
+
+    subgraph PREP["deterministic, no LLM"]
+        NORM["normalize.py<br/>per-action facts,<br/>focus_after, typing spans,<br/>replayable"]
+        CARD["scribbles.context_card<br/>compact card,<br/>state snapshots kept,<br/>empty fields dropped"]
+        NORM --> CARD
+    end
+    REC --> NORM
+
+    subgraph LOOP["extraction: at most 2 LLM calls"]
+        A1["attempt 1<br/>SYSTEM_PROMPT scribbles-4<br/>+ render_user(card)"]
+        VAL["parse_response + validate<br/>ids, order, replayable,<br/>steps once, requires 200,<br/>start_state and end_state"]
+        REP["render_repair<br/>card + answer + errors"]
+        A2["attempt 2"]
+        A1 --> VAL
+        VAL -->|errors| REP
+        REP --> A2
+        A2 --> VAL
+    end
+    CARD --> A1
+
+    VAL -->|clean| COPY
+    VAL -->|invalid twice| FAIL["ValueError<br/>NOTHING IS WRITTEN"]
+    FAIL --> FOUT["shell: no scribbles written<br/>recording kept, back to menu"]
+
+    subgraph MAKE["materialise, code only"]
+        COPY["workflow_flow<br/>copy the recorded actions,<br/>renumber n, keep source_n,<br/>foreground selectors first"]
+        DESCR["describe_scribbles<br/>id, title, description,<br/>requires, start_state, end_state,<br/>actions, steps"]
+        WRITE["extract.write<br/>library/rec/:<br/>scribbles.json, context.json,<br/>llm_responses.json,<br/>workflows/id.json"]
+        COPY --> DESCR --> WRITE
+    end
+
+    subgraph JUDGE["advisory: at most 2 LLM calls"]
+        JCARD["judge.card<br/>the real selectors and keys<br/>replay will send"]
+        JLLM["LLM judge judge-1<br/>replay + caution<br/>per scribble"]
+        EVAL["evaluation.json"]
+        ADV["judge unavailable<br/>never blocks the cycle"]
+        JCARD --> JLLM
+        JLLM -->|valid| EVAL
+        JLLM -->|invalid twice| ADV
+    end
+    WRITE --> JCARD
+
+    EVAL --> SHOW
+    ADV --> SHOW
+    SHOW["review_cycle._show<br/>title, description,<br/>needs, replay, caution"]
+    PICK["Keep which?<br/>1,3 / all / none<br/>no default"]
+    KEEP["keep_scribbles<br/>rewrite bundle,<br/>delete unselected workflows"]
+    CAT["catalog.scribbles<br/>only entries whose<br/>workflow file exists"]
+    SHOW --> PICK --> KEEP --> CAT
+
+    GATE{"requires<br/>non-empty?"}
+    Q1["Needs: the requires sentence<br/>Is that state on screen now?"]
+    Q2["Replay title? [y/N]"]
+    STOP["not replaying<br/>replay never called"]
+    RUN["replay.py<br/>drives the real desktop"]
+    CAT --> GATE
+    GATE -->|yes| Q1
+    GATE -->|"no: starts from anywhere"| Q2
+    Q1 -->|no / Enter| STOP
+    Q2 -->|no / Enter| STOP
+    Q1 -->|yes| RUN
+    Q2 -->|yes| RUN
+
+    CHAIN["chain_cycle + chain.py<br/>end_state of one scribble<br/>satisfies start_state of next"]
+    CAT --> CHAIN
+
+    classDef llm fill:#e8f0fe,stroke:#4285f4,color:#111
+    classDef bad fill:#fdecea,stroke:#d93025,color:#111
+    classDef good fill:#e6f4ea,stroke:#34a853,color:#111
+    classDef code fill:#f1f3f4,stroke:#9aa0a6,color:#111
+    classDef human fill:#fff4e5,stroke:#f9ab00,color:#111
+    class A1,A2,JLLM llm
+    class WRITE,RUN good
+    class REC,NORM,CARD,VAL,REP,COPY,DESCR,JCARD,EVAL,ADV,SHOW,KEEP,CAT,CHAIN code
+    class PICK,Q1,Q2,GATE human
+    class FAIL,FOUT,STOP bad

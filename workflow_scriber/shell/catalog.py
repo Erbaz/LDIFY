@@ -7,7 +7,7 @@ file exists, so approval and this listing cannot disagree.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -23,6 +23,8 @@ class Scribble:
     actions: int
     path: Path
     requires: str = ""
+    start_state: Dict[str, Any] = field(default_factory=dict)
+    end_state: Dict[str, Any] = field(default_factory=dict)
 
     @property
     def label(self) -> str:
@@ -69,6 +71,8 @@ def scribbles(library: Path = LIBRARY_DIR) -> List[Scribble]:
                 actions=len(item.get("actions") or []),
                 path=path,
                 requires=_text(meta.get("prerequisite"), item.get("requires", "")),
+                start_state=meta.get("start_state") or {},
+                end_state=meta.get("end_state") or {},
             ))
     return out
 

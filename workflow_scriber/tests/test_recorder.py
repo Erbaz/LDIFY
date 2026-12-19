@@ -1,18 +1,20 @@
+import io
 import json
 import queue
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from workflow_scriber.discovery import (
-    DiscoveredElement, DiscoveryIndex, SnapshotStats, _rank, _walk,
+from workflow_scriber.discovery import DiscoveryIndex
+from workflow_scriber.snapshot import (
+    DiscoveredElement, SnapshotStats, rank, walk,
 )
 from workflow_scriber.events import EVENT_SYSTEM_MENUPOPUPSTART
-from workflow_scriber.watcher import _worker
 from workflow_scriber.fingerprint import Fingerprint, is_meaningful_name
 from workflow_scriber.recorder import Recorder
-from workflow_scriber.watcher import _write_session
+from workflow_scriber.watcher import _print_record, _write_session, _worker
 
 EXPLORER_TITLE = "Docs - File Explorer"
 EXPLORER = {"title": EXPLORER_TITLE, "pid": 100, "process": "explorer.exe"}
@@ -35,6 +37,15 @@ class StaticIndex(DiscoveryIndex):
         self.lookups = 0
         self.capture_count = 0
 
+    @property
+    def elements(self):
+        """The recorder reads the whole snapshot off this name."""
+        return self._elements
+
+    @elements.setter
+    def elements(self, value):
+        self._elements = value
+
     def capture(self, label=""):
         self.capture_count += 1
         return len(self._elements)
@@ -47,7 +58,7 @@ class StaticIndex(DiscoveryIndex):
             and element.rect[0] <= x <= element.rect[2]
             and element.rect[1] <= y <= element.rect[3]
         ]
-        return _rank(matches)
+        return rank(matches)
 
     def find_at(self, x, y, pid=None):
         candidates = self.candidates_at(x, y, pid)
@@ -104,7 +115,7 @@ class DiscoveryIndexTest(unittest.TestCase):
         index = DiscoveryIndex()
         with patch("workflow_scriber.discovery.auto.GetRootControl",
                    return_value=object()) as root:
-            with patch("workflow_scriber.discovery._walk") as walk:
+            with patch("workflow_scriber.discovery.walk") as walk:
                 def append(_parent, out, _stats, **_kwargs):
                     out.extend(elements)
 
@@ -121,7 +132,7 @@ class DiscoveryIndexTest(unittest.TestCase):
             index = DiscoveryIndex(log_path=log_path)
             with patch("workflow_scriber.discovery.auto.GetRootControl",
                        return_value=object()):
-                with patch("workflow_scriber.discovery._walk") as walk:
+                with patch("workflow_scriber.discovery.walk") as walk:
                     walk.side_effect = lambda parent, out, stats, **kwargs: out.extend(
                         elements
                     )
@@ -161,12 +172,20 @@ class DiscoveryIndexTest(unittest.TestCase):
         root.GetChildren = lambda: [Child(), Child()]
         stats = SnapshotStats()
         out = []
-        with patch("workflow_scriber.discovery._build_selector",
+        with patch("workflow_scriber.snapshot._build_selector",
                    side_effect=[RuntimeError("COM error"), "name:OK"]):
-            _walk(root, out, stats, depth=2, max_depth=10,
+            walk(root, out, stats, depth=2, max_depth=10,
                   window_title="App", window_pid=1, window_area=10000)
         self.assertEqual(len(out), 1)
         self.assertEqual(stats.skipped_errors, 1)
+
+    def test_walk_numbers_children_so_siblings_are_knowable(self):
+        row = _UiaButton([_UiaButton(), _UiaButton(), _UiaButton()])
+        out, stats = [], SnapshotStats()
+        walk(_UiaButton([row, _UiaButton()]), out, stats, depth=2, max_depth=10,
+              window_title="App", window_pid=1, window_area=100000)
+        self.assertEqual([element.path for element in out],
+                         ["/0", "/0/0", "/0/1", "/0/2", "/1"])
 
     def test_visible_skips_icon_font_glyphs(self):
         self.index._elements += [
@@ -217,6 +236,23 @@ class RecorderContextTest(unittest.TestCase):
         self.assertFalse(record.args["double_click"])
         self.assertEqual(record.note, "")
         self.assertEqual(record.point, {"x": 5, "y": 5})
+
+    def test_click_records_state_before_and_after(self):
+        summary = {"summary": "state", "windows": [], "focus": None, "elements": []}
+        recorder = Recorder(self.index)
+        with patch("workflow_scriber.recorder.state_summary", return_value=summary):
+            recorder.on_mouse_down(100, 40, t=self.t, ts="ts", window=EXPLORER)
+            record = recorder.on_mouse_up(
+                100, 40, t=self.t, ts="ts", window=EXPLORER,
+            )
+            recorder.capture_state("final")
+        self.assertEqual(record.state_before, summary)
+        self.assertEqual(record.state_after, summary)
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory) / "flow.json"
+            _write_session([record], out, "s_test", "ts")
+            data = json.loads(out.read_text(encoding="utf-8"))
+        self.assertEqual(data["actions"][0]["state_after"], summary)
 
     def test_mouse_up_captures_state_for_next_click(self):
         self.assertEqual(self.index.capture_count, 0)
@@ -333,6 +369,127 @@ class RecorderContextTest(unittest.TestCase):
         second = self.click(100, 40, EXPLORER)
         self.assertEqual(first.args["selector"], "name:Address")
         self.assertEqual(second.args["selector"], "name:Address")
+
+
+class _UiaRect:
+    left, top, right, bottom = 0, 0, 10, 10
+
+    def width(self):
+        return self.right - self.left
+
+    def height(self):
+        return self.bottom - self.top
+
+
+class _UiaButton:
+    """A control ``snapshot.walk`` can read, with the children it reports."""
+
+    ControlTypeName = "ButtonControl"
+    Name = "OK"
+    AutomationId = ""
+    ClassName = ""
+    ProcessId = 1
+    IsOffscreen = False
+    IsEnabled = True
+    IsPassword = False
+    BoundingRectangle = _UiaRect()
+
+    def __init__(self, children=()):
+        self._children = list(children)
+
+    def GetChildren(self):
+        return self._children
+
+
+def _cards():
+    """Chrome's profile chooser: identical ids and classes, only the Name differs."""
+    out = []
+    for i, name in enumerate(["Open A profile", "Open B profile", "Open Work profile"]):
+        fp = Fingerprint(control_type="ButtonControl", name=name,
+                         automation_id="profileCardButton", class_name="",
+                         rect=(i * 20, 0, i * 20 + 9, 9), pid=300, is_password=False)
+        out.append(DiscoveredElement(selector="id:profileCardButton",
+                                     rect=(i * 20, 0, i * 20 + 9, 9),
+                                     fingerprint=fp, control_type="ButtonControl",
+                                     depth=3, window_title="Google Chrome",
+                                     window_pid=300, path=f"/1/{i}"))
+    return out
+
+
+WORK_CARD = (45, 5)
+CHROME = {"title": "Google Chrome", "pid": 300, "process": "chrome.exe"}
+
+
+class IdentityCaptureTest(unittest.TestCase):
+    def setUp(self):
+        self.cards = _cards()
+        self.index = StaticIndex(self.cards)
+        self.recorder = Recorder(self.index)
+
+    def click(self, x, y):
+        self.recorder.on_mouse_down(x, y, t=1.0, ts="ts", window=CHROME)
+        return self.recorder.on_mouse_up(x, y, t=1.0, ts="ts", window=CHROME)
+
+    def test_shared_attributes_are_recorded_with_the_click(self):
+        record = self.click(*WORK_CARD)
+        self.assertEqual(record.element["name"], "Open Work profile")
+        self.assertEqual(record.args["selector"], "id:profileCardButton")
+        self.assertEqual(record.identity["shared"], {"automation_id": 3})
+        self.assertEqual(record.identity["unique"], ["name"])
+
+    def test_position_in_the_sibling_group(self):
+        record = self.click(*WORK_CARD)
+        self.assertEqual(record.identity["siblings"], 3)
+        self.assertEqual(record.identity["position"], 2)
+
+    def test_rivals_show_what_else_the_id_reaches(self):
+        record = self.click(*WORK_CARD)
+        self.assertEqual([r["name"] for r in record.identity["rivals"]],
+                         ["Open A profile", "Open B profile"])
+        self.assertTrue(all(r["same_parent"] for r in record.identity["rivals"]))
+
+    def test_written_to_the_flow(self):
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory) / "flow.json"
+            _write_session([self.click(*WORK_CARD)], out, "s_test", "ts")
+            data = json.loads(out.read_text(encoding="utf-8"))
+        self.assertEqual(data["actions"][0]["identity"]["shared"], {"automation_id": 3})
+
+    def test_scroll_carries_the_same_facts(self):
+        record = self.recorder.on_scroll(*WORK_CARD, -1, ts="ts", window=CHROME)
+        self.assertEqual(record.identity["shared"], {"automation_id": 3})
+
+    def test_unresolved_click_has_no_identity(self):
+        self.index.elements = []
+        record = self.click(500, 500)
+        self.assertIsNone(record.identity)
+
+    def test_the_collision_is_shown_while_recording(self):
+        out = io.StringIO()
+        with patch("sys.stdout", out):
+            _print_record(self.click(*WORK_CARD), 1)
+        self.assertIn("automation_id also matches 2", out.getvalue())
+
+    def test_unique_element_prints_no_flag(self):
+        self.index.elements = [_el("Address", "EditControl", (0, 0, 9, 9), 100, "Docs")]
+        out = io.StringIO()
+        with patch("sys.stdout", out):
+            _print_record(self.click(5, 5), 1)
+        self.assertNotIn("also matches", out.getvalue())
+
+
+class PollingTest(unittest.TestCase):
+    def test_poller_updates_state_memory_on_change(self):
+        index = Mock()
+        index.capture.return_value = 1
+        summaries = [{"value": 1}, {"value": 2}, {"value": 2}]
+        with patch("workflow_scriber.recorder.state_summary", side_effect=summaries):
+            recorder = Recorder(index, poll_interval=0.01)
+            recorder.start_polling()
+            time.sleep(0.08)
+            recorder.stop_polling()
+        self.assertGreater(index.capture.call_count, 1)
+        self.assertEqual([state["value"] for state in recorder.state_history], [1, 2])
 
 
 class WinEventRefreshTest(unittest.TestCase):

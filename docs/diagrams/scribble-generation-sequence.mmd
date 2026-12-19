@@ -1,0 +1,62 @@
+sequenceDiagram
+    autonumber
+    actor U as User
+    participant SH as shell (app / record / review cycles)
+    participant WA as watcher + recorder
+    participant EX as extract.py
+    participant SC as normalize + scribbles.py
+    participant LLM as LLM (ChatOpenAI, temperature 0)
+    participant JU as shell/judge.py
+    participant FS as recorded_flows / library
+
+    U->>SH: python -m workflow_scriber.shell
+    SH->>U: Record a flow / Replay a scribble / Chain scribbles / Run a scribble chain / Exit
+    U->>SH: 1 + flow name
+    SH->>SH: desktop.minimize_all()
+    SH->>WA: watch(path)
+    activate WA
+    Note over WA: WH_MOUSE_LL and WH_KEYBOARD_LL hooks<br/>callback only enqueues, worker thread does all UIA<br/>Ctrl+Alt+Shift+F12 stops and is swallowed<br/>a poller re-captures the UIA tree every 4s
+    U->>WA: clicks, scrolls, keys
+    WA->>FS: tool, args, window, focus, element<br/>plus state_before and state_after snapshots
+    deactivate WA
+    SH->>SH: desktop.restore(console)
+    SH->>U: Extract scribbles from name.json? [y/N]
+    U->>SH: y
+
+    Note over SH,EX: same call from the CLI: python -m workflow_scriber extract
+    SH->>EX: extract_file(flow, complete, model)
+    activate EX
+    EX->>SC: normalize(flow)
+    SC-->>EX: per-action facts, focus_after, typing_spans
+    EX->>SC: context_card(normalized)
+    SC-->>EX: compact card with state snapshots
+    EX->>LLM: attempt 1: SYSTEM_PROMPT + render_user(card)
+    LLM-->>EX: raw text
+    EX->>SC: parse_response + validate(response, normalized)
+    alt invalid and an attempt is left
+        EX->>LLM: attempt 2: render_repair(card, previous, errors)
+        LLM-->>EX: raw text
+        EX->>SC: parse_response + validate
+    end
+    alt still invalid after 2 attempts
+        EX-->>SH: ValueError, nothing written
+    else valid
+        EX->>SC: describe_scribbles, then workflow_flow per scribble
+        SC-->>EX: bundle with requires, start_state, end_state<br/>and one replayable workflow each
+        EX->>FS: context.json, scribbles.json, llm_responses.json, workflows/id.json
+        EX-->>SH: out_dir, Extraction
+    end
+    deactivate EX
+
+    opt extraction succeeded
+        SH->>JU: judge(bundle, workflows, complete)
+        activate JU
+        JU->>LLM: judge card built from the materialized workflows
+        LLM-->>JU: per-scribble replay and caution strings
+        Note over JU: validate ids and lengths, one repair<br/>two failures = unavailable, never raises
+        JU->>FS: evaluation.json
+        deactivate JU
+        SH->>U: blocks: title, description, needs, replay, caution
+        U->>SH: Keep which? (1,3 / all / none)
+        SH->>FS: keep_scribbles: rewrite bundle, delete unselected workflows
+    end

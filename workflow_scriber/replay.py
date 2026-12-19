@@ -4,12 +4,20 @@
 
 Each action carries the selector candidates found when it was recorded
 (``args.selectors``); older files derive them from the recorded ``element``.
-The first candidate the tool accepts is used, then the rest are dropped. A
-tool that takes no selector is called once. Relative file names resolve inside
-``recorded_flows/``. Stops at the first action where every candidate fails.
+Candidates put the element the recording identified first, and the properties
+chosen at extraction time are recorded in ``args.identify_by``.
+
+A candidate is only tried if it resolves to the element the recording saw: a
+selector is matched against the stored ``element`` before anything is clicked,
+because an ``AutomationId`` shared by a row of siblings matches the first of
+them and a physical click on that still reports success. The first candidate
+that both resolves correctly and succeeds is used, and the rest are dropped.
+Stops at the first action where every candidate fails. Relative file names
+resolve inside ``recorded_flows/``.
 
 The recording is never modified. After the whole flow succeeds, the pruned
-version is written next to it as ``<name>.replayed.json``.
+version is written next to it as ``<name>.replayed.json`` - only when every
+selector action was checked, so a pruned copy always means verified.
 """
 
 from __future__ import annotations
@@ -18,7 +26,7 @@ import json
 import sys
 import time
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -29,9 +37,13 @@ from gui_agent.windows.tools.uia_tools.click_element import click_element
 from gui_agent.windows.tools.uia_tools.mouse_click import mouse_click
 from gui_agent.windows.tools.uia_tools.press_key import press_key
 from gui_agent.windows.tools.uia_tools.scroll_element import scroll_element
+from gui_agent.windows.uia.locator import find_element, get_root
 
 from workflow_scriber import RECORDED_FLOWS_DIR
 from workflow_scriber.fingerprint import Fingerprint, candidate_selectors
+from workflow_scriber.identity import (
+    ATTRIBUTES, candidates_from_record, matches, recorded_values,
+)
 from workflow_scriber.normalize import SELECTOR_TOOLS
 
 TOOLS = {
@@ -76,19 +88,64 @@ def _candidates_from_element(element: Optional[dict]) -> List[str]:
 
 
 def _selectors(action: dict, derive: bool) -> List[str]:
+    """The selectors to try for one action, best bet first.
+
+    ``derive`` is False for an already-pruned file, whose single selector was
+    verified on a previous run and must not be second-guessed.
+    """
     args = action.get("args", {})
-    recorded = args.get("selectors")
-    if recorded:
-        return list(recorded)
     primary = args.get("selector")
+    recorded = list(args.get("selectors") or ([primary] if primary else []))
     if not derive:
-        return [primary] if primary else []
-    candidates = _candidates_from_element(action.get("element"))
-    if primary and primary not in candidates:
-        candidates.insert(0, primary)
-    if candidates:
-        return candidates
-    return [primary] if primary else []
+        return recorded or ([primary] if primary else [])
+    identity = action.get("identity") or {}
+    ranked = (
+        candidates_from_record(action.get("element"), identity)
+        if identity.get("shared") else []
+    )
+    if not recorded and not ranked:
+        ranked = _candidates_from_element(action.get("element"))
+    merged = list(dict.fromkeys(ranked + recorded))
+    if primary and primary not in merged:
+        merged.append(primary)
+    return merged
+
+
+def _live_attributes(control) -> Dict[str, str]:
+    attributes: Dict[str, str] = {}
+    for prop, (_, uia) in ATTRIBUTES.items():
+        try:
+            attributes[uia] = str(getattr(control, uia, "") or "")
+        except Exception:  # noqa: BLE001 - a control can vanish between reads
+            attributes[uia] = ""
+    return attributes
+
+
+def _reaches(action: dict, selector: Optional[str]) -> Tuple[bool, str]:
+    """Whether ``selector`` currently resolves to the element that was recorded.
+
+    This runs before the tool, not after: once the physical click has landed on
+    the first of five matching siblings, the wrong Chrome profile is open and no
+    report helps. An action with no recorded element, or an element with no
+    comparable attribute, has nothing to check and is left alone.
+    """
+    if selector is None:
+        return True, ""
+    element = action.get("element") or {}
+    if not recorded_values(element):
+        return True, ""
+    try:
+        control = find_element(get_root(), selector)
+    except Exception as exc:  # noqa: BLE001 - an unusable selector is a failed candidate
+        return False, f"selector cannot be read: {exc}"
+    if control is None:
+        return False, "nothing on screen answers to it"
+    return matches(element, _live_attributes(control))
+
+
+def _checkable(action: dict, selector: Optional[str]) -> bool:
+    """Whether ``_reaches`` had a recorded identity to compare against."""
+    return selector is not None and bool(recorded_values(action.get("element")))
 
 
 def _call(tool, args: dict, selector: Optional[str]) -> dict:
@@ -134,6 +191,7 @@ def replay(flow: Path) -> int:
 
     print(f"Replaying {len(actions)} actions from {flow}")
     chosen = {}
+    unverified: List[Any] = []
     for index, action in enumerate(actions):
         n = action.get("n")
         name = action.get("tool", "")
@@ -156,6 +214,13 @@ def replay(flow: Path) -> int:
 
         ok = False
         for attempt, selector in enumerate(attempts, start=1):
+            reaches, why = _reaches(action, selector)
+            if not reaches:
+                print(
+                    f"[{n}] {name} candidate {attempt}/{len(attempts)} "
+                    f"{selector!r} skipped: {why}"
+                )
+                continue
             call = _call(tool, args, selector)
             result = tool.invoke(call)
             first = result.strip().splitlines()[0] if result.strip() else "(no output)"
@@ -169,6 +234,8 @@ def replay(flow: Path) -> int:
                 )
                 if name in SELECTOR_TOOLS:
                     chosen[index] = selector
+                    if not _checkable(action, selector):
+                        unverified.append(n)
                 ok = True
                 break
             print(
@@ -178,14 +245,20 @@ def replay(flow: Path) -> int:
 
         if not ok:
             print(
-                f"Stopped at action {n}/{len(actions)}: {name} failed "
-                f"all {len(attempts)} candidate(s)."
+                f"Stopped at action {n}/{len(actions)}: none of the "
+                f"{len(attempts)} candidate(s) for {name} reached the recorded element."
             )
             return 1
         time.sleep(DELAY_S)
 
     print(f"Done. {len(actions)}/{len(actions)} tools called, all succeeded.")
-    _write_replay(flow, payload, chosen)
+    if unverified:
+        print(
+            f"No pruned copy written: actions {unverified} reached an element with no "
+            f"recorded identity to confirm."
+        )
+    else:
+        _write_replay(flow, payload, chosen)
     return 0
 
 

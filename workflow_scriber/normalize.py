@@ -9,6 +9,8 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
+from .fingerprint import MAX_NAME_LEN
+
 REPLAYABLE_TOOLS = frozenset({
     "click_element", "mouse_click", "press_key", "scroll_element",
 })
@@ -18,8 +20,6 @@ SELECTOR_TOOLS = frozenset({"click_element", "scroll_element"})
 _SENDKEYS_SYNTAX = frozenset("+^%~(){}[]")
 
 _IDENTITY_KEYS = ("control_type", "name", "automation_id", "class_name")
-
-MAX_NAME_LEN = 120
 
 
 def key_text(key: str) -> Optional[str]:
@@ -76,6 +76,24 @@ def _normalize_action(index: int, action: Dict[str, Any]) -> Dict[str, Any]:
     item["double_click"] = bool(args.get("double_click"))
 
     item["target"] = _identity(element)
+    #: What the captured tree said about this element when it was clicked: which
+    #: of its attributes matched only it and which matched a row of them.
+    identity = action.get("identity")
+    if identity:
+        item["selector"] = args.get("selector", "")
+        if identity.get("shared"):
+            #: The recorded selector is ambiguous, so the LLM chooses a property
+            #: to identify by. It needs the full recorded values, not the
+            #: display-truncated ones in ``target``.
+            identity = {
+                **identity,
+                "values": {
+                    prop: str(element[prop]).strip()
+                    for prop in _IDENTITY_KEYS[1:]
+                    if element.get(prop)
+                },
+            }
+        item["identity"] = identity
     item["window"] = (
         {"process": window.get("process", ""), "title": window.get("title", "")}
         if window else None

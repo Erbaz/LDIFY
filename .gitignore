@@ -17,6 +17,7 @@ workflow_scriber/*.log
 workflow_scriber/.logs/
 workflow_scriber/recorded_flows/
 workflow_scriber/library/
+workflow_scriber/scribble_chains/
 workflow_scriber/runs/
 
 # uiautomation writes this next to the cwd on every run

@@ -27,6 +27,10 @@ PRIVATE_USE_RANGES = (
 #: Class strings longer than this are framework class lists, not identifiers.
 MAX_CLASS_LEN = 40
 
+#: Names are written out for a human to read, so they are capped where a log
+#: line or a transcript stops being useful.
+MAX_NAME_LEN = 120
+
 
 def _has_private_use(text: str) -> bool:
     for ch in text:

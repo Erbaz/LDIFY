@@ -16,6 +16,7 @@ A Windows GUI automation agent that controls desktop applications through UI Aut
 - [Tools](#tools)
 - [Example Workflows](#example-workflows)
 - [Workflow Scriber](#workflow-scriber)
+  - [Chaining scribbles](#chaining-scribbles)
   - [Click-tree debugging](#click-tree-debugging)
 - [Milestone 1 — Agent Tool Calling Analysis](#milestone-1)
 - [Troubleshooting](#troubleshooting)
@@ -291,9 +292,10 @@ The script activates `.venv` and starts the interactive shell (`python -m workfl
 workflow_scriber/
 ├── recorded_flows/<name>.json          # raw recording
 └── library/<recording>/
-    ├── scribbles.json                  # approved scribble catalog (titles, steps, prerequisites)
+    ├── scribbles.json                  # approved scribble catalog (titles, steps, states)
     ├── evaluation.json                 # judge replay notes and cautions
     └── workflows/<id>.json             # self-describing, replayable workflow
+└── scribble_chains/<name>.json         # saved chains of scribble workflows
 ```
 
 Each `workflows/<id>.json` contains `session`, `actions` (copied from the recording, renumbered, with `source_n` back-references) and a `workflow` metadata block:
@@ -303,7 +305,9 @@ Each `workflows/<id>.json` contains `session`, `actions` (copied from the record
   "id": "empty_recycle_bin_and_confirm",
   "title": "Empty the Recycle Bin and confirm",
   "description": "With File Explorer showing the Recycle Bin, clicks Empty Recycle Bin and confirms.",
-  "prerequisite": "File Explorer open and focused on the Recycle Bin folder."
+  "prerequisite": "File Explorer open and focused on the Recycle Bin folder.",
+  "start_state": { "summary": "Recycle Bin folder focused", "windows": [], "focus": null, "elements": [] },
+  "end_state": { "summary": "Recycle Bin emptied", "windows": [], "focus": null, "elements": [] }
 }
 ```
 
@@ -312,6 +316,32 @@ Each `workflows/<id>.json` contains `session`, `actions` (copied from the record
 - Every recorded position-based click (left or right) is a `click_element` with a `button` argument. Replay resolves the selector candidates first, then moves the cursor to the element and clicks, so a right-click on a taskbar button opens its jump list reliably. `mouse_click` stays in the agent tool set but is no longer emitted by the recorder.
 - Clicks are resolved against a **state snapshot captured after the previous click** — the screen state the user was aiming at before the current click changes it. The watcher captures a full UIA tree at startup and again after every click (depth 12, all top-level windows). A mouse-down only looks up the pointer in that saved snapshot; after the click is recorded, the snapshot is replaced with the new tree. Replay's selector finder uses the same depth so recorded controls remain reachable. A transient COM error on one control only skips that control. Each snapshot is appended to a `<flow>.state.log` beside the recording, with the full captured tree and a label such as `startup`, `after action 2` or `after MENUPOPUPSTART`, so state changes can be compared after a run. WinEvent hooks for foreground-window and menu-popup changes refresh the snapshot as soon as UIA exposes the new tree; the operator should still pause briefly between clicks. When a click resolves to no element or a full-screen `DocumentControl`, the flow records `lag_ms` (hook-to-worker delay) and a `diagnostics.candidates` list showing what discovery actually saw at that point.
 - The workflow file is the authoritative source for `title`, `description` and `prerequisite` (`shell/catalog.py`), with a fallback to `scribbles.json` for libraries generated before this metadata existed. Replayed `<id>.replayed.json` copies retain the block.
+
+### Chaining scribbles
+
+Each scribble now carries `start_state` and `end_state` in its workflow metadata. A state has a `summary`, `windows`, `focus` and `elements`; each element has a `requirement` of `present`, `focusable` or `focused`. The recorder writes compact `state_before` / `state_after` around every action and captures a final state when recording stops, so the last action has an ending state. During recording, a poller refreshes state memory every **4 seconds** so state changes that happen without a click are still captured.
+
+In the shell, choose **Chain scribbles**:
+
+1. Select the starting scribble. The shell prints its prerequisite/start summary and reminds you that setting the initial screen state is your responsibility.
+2. The shell lists only scribbles whose `start_state` is satisfied by the current chain's `end_state`.
+3. Pick a number to append, `p` to pop the last chained scribble, or Enter to finish.
+4. Set the **delay between steps** in seconds (Enter defaults to 1).
+5. Provide a name, or press Enter for a timestamp, then answer whether to run the chain immediately.
+
+Chains are saved to `workflow_scriber/scribble_chains/<name>.json` (gitignored) with ordered steps referencing each workflow plus its states and the chosen `step_delay`.
+
+Choose **Run a scribble chain** to run a saved chain later. Execution:
+
+- prints the first step's starting state and asks for confirmation;
+- runs a **5-second countdown** so you can switch from the terminal to the target window;
+- replays each workflow in order with the normal replay function;
+- waits the chain's saved **step delay** between successful steps;
+- **stops immediately** if any step fails — no retries, skips or fallbacks.
+
+No runtime state verification is performed. You are responsible for the initial state and for each step's preconditions.
+
+Old recordings from before this feature are not supported; record and extract fresh ones.
 
 ### Click-tree debugging
 
@@ -325,12 +355,11 @@ It writes `workflow_scriber/.logs/click_tree_<timestamp>.log`. Each block record
 
 ### Prospect — indexed workflows as agent tool calls
 
-The self-describing workflow file is the unit the planned phases will index and invoke:
+The self-describing workflow file is the unit future phases will index and invoke:
 
-1. **Index** all `library/*/workflows/*.json` by `title` and `description`, using `prerequisite` as the gate and `actions` as the executable body — no join back to `scribbles.json` is needed.
-2. **Expose each workflow as a tool call** so the ReAct agent can invoke a whole atomic workflow directly instead of rediscovering every button with UIA.
-3. **Stitch workflows** into longer tasks: the agent checks each candidate's `prerequisite` against live GUI state (`get_focused_windows()`, `get_interactable_elements()`) and chains only those whose starting state is satisfied. Workflows with an empty `prerequisite` are safe starting points.
-4. **Later refinement:** add structured `checks` alongside the prerequisite sentence for programmatic gating, and replace recorded literal names/ids with parameters where the judge's cautions show they are brittle.
+1. **Index** all `library/*/workflows/*.json` by `title`, `description`, `start_state` and `end_state`, with `actions` as the executable body — no join back to `scribbles.json` is needed.
+2. **Expose each workflow or saved chain as a tool call** so the ReAct agent can invoke an atomic workflow or a whole chain directly instead of rediscovering every button with UIA.
+3. **Later refinement:** add structured runtime `checks` for programmatic gating, and replace recorded literal names/ids with parameters where the judge's cautions show they are brittle.
 
 ---
 

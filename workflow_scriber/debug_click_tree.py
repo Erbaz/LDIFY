@@ -32,17 +32,19 @@ from gui_agent.windows.tools.uia_tools.get_interactable_elements import (
     _build_selector,
 )
 
-from workflow_scriber.discovery import (
+from workflow_scriber.snapshot import (
     DEFAULT_MAX_DEPTH,
     WINDOW_COVER_FRACTION,
     DiscoveredElement,
-    _is_interactable,
-    _make_fingerprint,
-    _rank,
-    _safe_bool,
-    _safe_int,
-    _safe_str,
-    focused_element,
+    rank,
+)
+from workflow_scriber.state import focused_element
+from workflow_scriber.uia_read import (
+    is_interactable,
+    make_fingerprint,
+    safe_bool,
+    safe_int,
+    safe_str,
 )
 from workflow_scriber.fingerprint import INTERACTIVE_TYPES
 from workflow_scriber.watcher import _foreground, _with_process
@@ -110,9 +112,9 @@ class TreeLogger:
                 for child in desktop.GetChildren():
                     r = child.BoundingRectangle
                     self._say(
-                        f"  {_safe_str(child, 'ControlTypeName')} "
-                        f"name={_safe_str(child, 'Name')!r} "
-                        f"pid={_safe_int(child, 'ProcessId')} "
+                        f"  {safe_str(child, 'ControlTypeName')} "
+                        f"name={safe_str(child, 'Name')!r} "
+                        f"pid={safe_int(child, 'ProcessId')} "
                         f"rect=({int(r.left)},{int(r.top)},{int(r.right)},{int(r.bottom)})"
                     )
             except Exception as exc:  # noqa: BLE001
@@ -134,14 +136,14 @@ class TreeLogger:
             area = max(0, r[2] - r[0]) * max(0, r[3] - r[1])
             title, pid, context_area = window_title, window_pid, window_area
             if depth == 1:
-                title = _safe_str(child, "Name")
-                pid = _safe_int(child, "ProcessId")
+                title = safe_str(child, "Name")
+                pid = safe_int(child, "ProcessId")
                 context_area = area
 
             selector = ""
             reason = ""
             try:
-                if not _is_interactable(child):
+                if not is_interactable(child):
                     reason = "not interactable"
                 else:
                     counters["interactable"] += 1
@@ -156,23 +158,23 @@ class TreeLogger:
 
             contains = r[0] <= x <= r[2] and r[1] <= y <= r[3]
             if contains or depth == 1:
-                tier = 0 if _safe_str(child, "ControlTypeName") in INTERACTIVE_TYPES else 1
+                tier = 0 if safe_str(child, "ControlTypeName") in INTERACTIVE_TYPES else 1
                 rows.append(
-                    f"  d={depth:<2} tier={tier} {_safe_str(child, 'ControlTypeName')}"
-                    f" name={_safe_str(child, 'Name')!r}"
-                    f" id={_safe_str(child, 'AutomationId')!r}"
-                    f" class={_safe_str(child, 'ClassName')!r}"
-                    f" pid={_safe_int(child, 'ProcessId')} rect={r} area={area}"
-                    f" offscreen={_safe_bool(child, 'IsOffscreen')}"
-                    f" enabled={_safe_bool(child, 'IsEnabled')}"
+                    f"  d={depth:<2} tier={tier} {safe_str(child, 'ControlTypeName')}"
+                    f" name={safe_str(child, 'Name')!r}"
+                    f" id={safe_str(child, 'AutomationId')!r}"
+                    f" class={safe_str(child, 'ClassName')!r}"
+                    f" pid={safe_int(child, 'ProcessId')} rect={r} area={area}"
+                    f" offscreen={safe_bool(child, 'IsOffscreen')}"
+                    f" enabled={safe_bool(child, 'IsEnabled')}"
                     f" selector={selector!r} reason={reason!r}"
                 )
             if contains and not reason and selector:
                 included.append(DiscoveredElement(
                     selector=selector,
                     rect=r,
-                    fingerprint=_make_fingerprint(child, r),
-                    control_type=_safe_str(child, "ControlTypeName"),
+                    fingerprint=make_fingerprint(child, r),
+                    control_type=safe_str(child, "ControlTypeName"),
                     depth=depth,
                     window_title=title,
                     window_pid=pid,
@@ -203,7 +205,7 @@ class TreeLogger:
         if len(rows) > self.max_rows:
             self._say(f"  ... {len(rows) - self.max_rows} more rows omitted")
 
-        ranked = _rank(included)
+        ranked = rank(included)
         self._say("ranked candidates (discovery's choice first):")
         for element in ranked[:self.max_rows]:
             left, top, right, bottom = element.rect

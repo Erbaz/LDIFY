@@ -66,6 +66,11 @@ def flow() -> Dict[str, Any]:
             "actions": actions}
 
 
+def _state(summary: str = "", elements=None, focus=None) -> Dict[str, Any]:
+    return {"summary": summary, "windows": [], "focus": focus or None,
+            "elements": elements or []}
+
+
 VALID_RESPONSE: Dict[str, Any] = {
     "recording": {"title": "Create a folder", "summary": "Created a folder named Test."},
     "annotations": [
@@ -78,6 +83,8 @@ VALID_RESPONSE: Dict[str, Any] = {
             "title": "Create a folder in File Explorer",
             "description": "Opens File Explorer and creates a named folder.",
             "requires": "",
+            "start_state": _state(),
+            "end_state": _state("File Explorer open with a named folder created."),
             "actions": [1, 2, 4, 5, 6, 7, 8],
             "steps": [
                 {"intent": "Open File Explorer", "actions": [1]},
@@ -90,6 +97,8 @@ VALID_RESPONSE: Dict[str, Any] = {
             "title": "Open File Explorer",
             "description": "Opens File Explorer from the taskbar.",
             "requires": "",
+            "start_state": _state(),
+            "end_state": _state("File Explorer open."),
             "actions": [1],
             "steps": [{"intent": "Open File Explorer", "actions": [1]}],
         },
@@ -105,7 +114,7 @@ def valid_response() -> Dict[str, Any]:
 
 def library_bundle() -> Dict[str, Any]:
     return {
-        "schema_version": 4,
+        "schema_version": 5,
         "recording_id": "case1",
         "source_flow": "case1.json",
         "recording": {"title": "Delete a file", "summary": "Opened Explorer, deleted a file."},
@@ -115,6 +124,8 @@ def library_bundle() -> Dict[str, Any]:
                 "id": "explorer_open", "title": "Open File Explorer",
                 "description": "From any state, opens File Explorer from the taskbar.",
                 "requires": "",
+                "start_state": _state(),
+                "end_state": _state("File Explorer open."),
                 "actions": [1], "steps": [{"intent": "Open", "actions": [1]}],
                 "workflow": "workflows/explorer_open.json",
             },
@@ -122,6 +133,11 @@ def library_bundle() -> Dict[str, Any]:
                 "id": "explorer_delete", "title": "Delete the selected file",
                 "description": "With a file focused in File Explorer, deletes it.",
                 "requires": "File Explorer open and focused, with one file selected.",
+                "start_state": _state("One file focused in File Explorer.", focus={
+                    "control_type": "ListItemControl", "name": "Test.txt",
+                    "automation_id": "",
+                }),
+                "end_state": _state("File Explorer open with the file removed."),
                 "actions": [2], "steps": [{"intent": "Delete", "actions": [2]}],
                 "workflow": "workflows/explorer_delete.json",
             },
@@ -138,6 +154,8 @@ def library_workflows() -> Dict[str, Dict[str, Any]]:
                 "title": "Open File Explorer",
                 "description": "From any state, opens File Explorer from the taskbar.",
                 "prerequisite": "",
+                "start_state": _state(),
+                "end_state": _state("File Explorer open."),
             },
             "actions": [_click(1, "File Explorer")],
         },
@@ -148,6 +166,11 @@ def library_workflows() -> Dict[str, Dict[str, Any]]:
                 "title": "Delete the selected file",
                 "description": "With a file focused in File Explorer, deletes it.",
                 "prerequisite": "File Explorer open and focused, with one file selected.",
+                "start_state": _state("One file focused in File Explorer.", focus={
+                    "control_type": "ListItemControl", "name": "Test.txt",
+                    "automation_id": "",
+                }),
+                "end_state": _state("File Explorer open with the file removed."),
             },
             "actions": [_key(2, "{DELETE}")],
         },

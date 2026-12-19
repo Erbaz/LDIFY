@@ -16,12 +16,13 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from . import __version__
-from .scribbles import (
-    SCHEMA_VERSION, context_card, describe_scribbles, validate, workflow_flow,
-)
+from .card import context_card
 from .llm import Completer
+from .materialize import describe_scribbles, workflow_flow
 from .normalize import normalize
 from .prompt import PROMPT_VERSION, SYSTEM_PROMPT, render_repair, render_user
+from .schema import SCHEMA_VERSION
+from .validate import validate
 
 LIBRARY_DIR = Path(__file__).resolve().parent / "library"
 MAX_ATTEMPTS = 2

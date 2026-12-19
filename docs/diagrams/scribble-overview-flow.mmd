@@ -1,0 +1,37 @@
+flowchart LR
+    REC["recording<br/>only what happened"]
+    CARD["card of facts<br/>code, no guessing"]
+
+    subgraph LOOP["the inference loop: at most 2 answers"]
+        GUESS["LLM decides<br/>where one capability starts<br/>and ends, what to call it,<br/>what state it needs"]
+        OK{"valid?"}
+        FIX["code lists the errors,<br/>the LLM answers again"]
+        GUESS --> OK
+        OK -->|errors| FIX
+        FIX --> GUESS
+    end
+
+    NONE["nothing is written"]
+    FILES["code copies the recorded actions<br/>into one workflow per scribble"]
+    SAY["LLM reads the real selectors<br/>and says what replay will do,<br/>and what could bite"]
+    KEEP["user keeps which"]
+    GATE{"starting state<br/>on screen?"}
+    RUN["replay drives the desktop"]
+    STOP["replay never runs"]
+
+    REC --> CARD --> GUESS
+    OK -->|"still invalid"| NONE
+    OK -->|clean| FILES --> SAY --> KEEP --> GATE
+    GATE -->|no| STOP
+    GATE -->|yes| RUN
+
+    classDef llm fill:#e8f0fe,stroke:#4285f4,color:#111
+    classDef code fill:#f1f3f4,stroke:#9aa0a6,color:#111
+    classDef human fill:#fff4e5,stroke:#f9ab00,color:#111
+    classDef bad fill:#fdecea,stroke:#d93025,color:#111
+    classDef good fill:#e6f4ea,stroke:#34a853,color:#111
+    class GUESS,SAY llm
+    class REC,CARD,FILES,OK,FIX code
+    class KEEP,GATE human
+    class NONE,STOP bad
+    class RUN good
