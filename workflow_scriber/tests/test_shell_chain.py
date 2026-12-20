@@ -37,6 +37,7 @@ class BuildChainTest(unittest.TestCase):
             _scribble("start", [_element("taskbar")], [_element("open")]),
             _scribble("next", [_element("open")], [_element("profile")]),
             _scribble("anywhere", [], []),
+            _scribble("needs_elsewhere", [_element("elsewhere")], []),
         ]
         self.patches = [
             patch.object(chain_cycle, "CHAINS_DIR", self.dir),
@@ -50,6 +51,9 @@ class BuildChainTest(unittest.TestCase):
         ui, out = scripted_console("1", "1", "", "2", "my_chain", "n")
         chain_cycle.run(ui)
         self.assertIn("Make sure the screen is initially set to", out.getvalue())
+        self.assertIn("Not chainable from here:", out.getvalue())
+        self.assertIn("needs_elsewhere", out.getvalue())
+        self.assertIn("missing present: 'elsewhere'", out.getvalue())
         files = list(self.dir.glob("*.json"))
         self.assertEqual(len(files), 1)
         data = json.loads(files[0].read_text(encoding="utf-8"))

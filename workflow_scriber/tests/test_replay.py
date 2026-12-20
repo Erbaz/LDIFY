@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from contextlib import ExitStack
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from workflow_scriber import replay as replay_module
 from workflow_scriber.identity import identity_of
@@ -192,6 +192,108 @@ class ReplayTest(unittest.TestCase):
 
 def _replayed(flow):
     return flow.with_name(f"{flow.stem}.replayed{flow.suffix}")
+
+
+class EndStateVerificationTest(unittest.TestCase):
+    """What a completed run writes back into the scribble it came from."""
+
+    OBSERVED = {
+        "windows": [{"control_type": "WindowControl", "name": "Nisum - Google Chrome",
+                     "class_name": "Chrome_WidgetWin_1", "pid": 300, "rect": [0, 0, 9, 9]}],
+        "focus": {"control_type": "EditControl", "name": "Address and search bar",
+                  "automation_id": "view_1", "class_name": "OmniboxViewViews"},
+        "elements": [{"selector": "name:Sign in", "control_type": "ButtonControl",
+                      "name": "Sign in", "automation_id": "btnSignin", "class_name": "",
+                      "window_title": "Nisum - Google Chrome", "rect": [0, 0, 4, 4]}],
+    }
+    DESCRIBED = {"summary": "Chrome open with the profile list visible",
+                 "windows": [], "focus": None,
+                 "elements": [{"control_type": "ButtonControl", "name": "Sign in"}]}
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.index = Mock()
+        self.index_cls = Mock(return_value=self.index)
+        for item in (patch.object(replay_module, "DiscoveryIndex", self.index_cls),
+                     patch.object(replay_module, "state_summary",
+                                  return_value=dict(self.OBSERVED)),
+                     patch.object(replay_module, "DELAY_S", 0)):
+            item.start()
+            self.addCleanup(item.stop)
+
+    def run_flow(self, workflow=None, **over):
+        flow = self.dir / "chrome_open.json"
+        payload = {"session": over.pop("session", {"id": "case/chrome_open"}),
+                   "actions": over.pop("actions", [
+                       {"n": 1, "tool": "press_key", "args": {"key": "{ENTER}"}}])}
+        if workflow is not None:
+            payload["workflow"] = workflow
+        flow.write_text(json.dumps(payload), encoding="utf-8")
+        tool = FakeTool("Pressed key: {ENTER}")
+        with patch.dict(replay_module.TOOLS, {"press_key": tool}):
+            code = replay(flow)
+        return code, json.loads(flow.read_text(encoding="utf-8"))
+
+    def test_a_verified_run_replaces_the_described_state(self):
+        meta = {"id": "chrome_open", "end_state": dict(self.DESCRIBED)}
+        code, payload = self.run_flow(meta)
+        self.assertEqual(code, 0)
+        end = payload["workflow"]["end_state"]
+        self.assertEqual(end["elements"], self.OBSERVED["elements"])
+        self.assertEqual(end["windows"], self.OBSERVED["windows"])
+        self.assertEqual(end["focus"], self.OBSERVED["focus"])
+
+    def test_the_sentence_the_model_wrote_survives(self):
+        _, payload = self.run_flow({"id": "chrome_open", "end_state": dict(self.DESCRIBED)})
+        self.assertEqual(payload["workflow"]["end_state"]["summary"],
+                         "Chrome open with the profile list visible")
+
+    def test_the_run_is_attributed(self):
+        _, payload = self.run_flow({"id": "chrome_open", "end_state": dict(self.DESCRIBED)})
+        verified = payload["workflow"]["end_state"]["verified"]
+        self.assertEqual(sorted(verified), ["actions", "flow", "run"])
+        self.assertEqual(verified["flow"], "chrome_open.json")
+        self.assertEqual(verified["actions"], 1)
+        self.assertRegex(verified["run"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d$")
+
+    def test_the_actions_are_left_exactly_as_recorded(self):
+        actions = [{"n": 1, "tool": "press_key", "args": {"key": "{ENTER}"}}]
+        _, payload = self.run_flow({"id": "chrome_open"}, actions=actions)
+        self.assertEqual(payload["actions"], actions)
+
+    def test_a_plain_recording_has_no_end_state_to_verify(self):
+        code, payload = self.run_flow()
+        self.assertEqual(code, 0)
+        self.assertNotIn("workflow", payload)
+        self.index_cls.assert_not_called()
+
+    def test_an_empty_capture_does_not_erase_the_description(self):
+        empty = {"windows": [], "focus": None, "elements": []}
+        meta = {"id": "chrome_open", "end_state": dict(self.DESCRIBED)}
+        with patch.object(replay_module, "state_summary", return_value=empty):
+            _, payload = self.run_flow(meta)
+        self.assertEqual(payload["workflow"]["end_state"], self.DESCRIBED)
+
+    def test_an_unverified_action_leaves_the_screen_alone(self):
+        """A click nothing could confirm may not be recorded as what success looks like."""
+        action = click_action(element=element(name="", aid=""), identity=None,
+                              args={"selector": "xpath:/Window/Button"})
+        tool = FakeTool()
+        with patch.dict(replay_module.TOOLS, {"click_element": tool}):
+            with on_screen(Screen(**{"xpath:/Window/Button": Card("anything")})):
+                flow = self.dir / "chrome_open.json"
+                flow.write_text(json.dumps({
+                    "session": {"id": "case/chrome_open", "pruned": True},
+                    "workflow": {"id": "chrome_open", "end_state": dict(self.DESCRIBED)},
+                    "actions": [action],
+                }), encoding="utf-8")
+                code = replay(flow)
+        self.assertEqual(code, 0)
+        self.index_cls.assert_not_called()
+        self.assertEqual(json.loads(flow.read_text(encoding="utf-8"))
+                         ["workflow"]["end_state"], self.DESCRIBED)
 
 
 if __name__ == "__main__":

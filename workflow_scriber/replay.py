@@ -15,9 +15,11 @@ that both resolves correctly and succeeds is used, and the rest are dropped.
 Stops at the first action where every candidate fails. Relative file names
 resolve inside ``recorded_flows/``.
 
-The recording is never modified. After the whole flow succeeds, the pruned
-version is written next to it as ``<name>.replayed.json`` - only when every
-selector action was checked, so a pruned copy always means verified.
+The recorded actions are never modified. Once the whole flow succeeds with every
+selector action checked, the pruned version is written next to it as
+``<name>.replayed.json`` - a pruned copy always means verified - and a scribble
+workflow also gets its ``workflow.end_state`` replaced by the screen the run
+actually left, since chains are matched from that field.
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ from __future__ import annotations
 import json
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -40,11 +43,13 @@ from gui_agent.windows.tools.uia_tools.scroll_element import scroll_element
 from gui_agent.windows.uia.locator import find_element, get_root
 
 from workflow_scriber import RECORDED_FLOWS_DIR
+from workflow_scriber.discovery import DiscoveryIndex
 from workflow_scriber.fingerprint import Fingerprint, candidate_selectors
 from workflow_scriber.identity import (
     ATTRIBUTES, candidates_from_record, matches, recorded_values,
 )
 from workflow_scriber.normalize import SELECTOR_TOOLS
+from workflow_scriber.state import state_summary
 
 TOOLS = {
     "click_element": click_element,
@@ -169,6 +174,45 @@ def _replay_path(flow: Path) -> Path:
     return flow.with_name(f"{flow.stem}.replayed{flow.suffix}")
 
 
+def _verified_end_state(flow: Path, payload: dict) -> None:
+    """Replace a scribble's described end state with the screen this run left behind.
+
+    `end_state` is what `chainable()` builds chains from, and until now it was the model's
+    description of a screen it had not seen since recording. A completed, fully checked run
+    is the one moment the real thing is available, so the matchable half becomes a
+    measurement. The `summary` sentence stays: it is what a human reads.
+    """
+    meta = payload.get("workflow")
+    if not isinstance(meta, dict) or not meta.get("id"):
+        return
+
+    index = DiscoveryIndex()
+    index.capture(label="post-replay")
+    observed = state_summary(index)
+    if not (observed["elements"] or observed["windows"]):
+        print("End state left as described: the post-run capture found nothing identifiable.")
+        return
+
+    described = meta.get("end_state") if isinstance(meta.get("end_state"), dict) else {}
+    meta["end_state"] = {
+        "summary": described.get("summary", ""),
+        "windows": observed["windows"],
+        "focus": observed["focus"],
+        "elements": observed["elements"],
+        "verified": {
+            "run": datetime.now().isoformat(timespec="seconds"),
+            "flow": flow.name,
+            "actions": len(payload.get("actions") or []),
+        },
+    }
+    flow.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+    print(
+        f"Verified end state written to {flow}: {len(observed['elements'])} element(s), "
+        f"{len(observed['windows'])} window(s), focus "
+        f"{(observed['focus'] or {}).get('name', '')!r}."
+    )
+
+
 def _write_replay(flow: Path, payload: dict, chosen: dict) -> None:
     for index, selector in chosen.items():
         args = payload["actions"][index].setdefault("args", {})
@@ -254,6 +298,7 @@ def replay(flow: Path) -> int:
             f"recorded identity to confirm."
         )
     else:
+        _verified_end_state(flow, payload)
         _write_replay(flow, payload, chosen)
     return 0
 

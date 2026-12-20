@@ -35,6 +35,20 @@ def _notice(console: Console, state: Dict[str, Any]) -> None:
     console.say("You are responsible for setting the initial state.")
 
 
+def _blocked(
+    console: Console, pairs: List[Tuple[catalog.Scribble, str]],
+    chain: List[catalog.Scribble],
+) -> None:
+    """Why the rest is not offered, so a missing scribble is never a silent gap."""
+    used = {entry.id for entry in chain}
+    shown = [pair for pair in pairs if pair[0].id not in used]
+    if not shown:
+        return
+    console.say("  Not chainable from here:")
+    for entry, reason in shown:
+        console.say(f"    {entry.label} — {reason}")
+
+
 def _ask_delay(console: Console) -> float:
     while True:
         answer = console.ask("Delay between steps in seconds (Enter for 1): ")
@@ -104,16 +118,19 @@ def run(console: Console) -> None:
 
     while True:
         candidates: List[Tuple[catalog.Scribble, str]] = []
+        blocked: List[Tuple[catalog.Scribble, str]] = []
         for entry in entries:
             ok, reason = chainable(entry, current_end)
-            if ok:
-                candidates.append((entry, reason))
+            (candidates if ok else blocked).append((entry, reason))
+
         if not candidates:
             console.say("\nNo more chainable scribbles.")
+            _blocked(console, blocked, chain)
             break
 
         console.say("")
         console.numbered([f"{entry.label} — {reason}" for entry, reason in candidates])
+        _blocked(console, blocked, chain)
         answer = console.ask(
             "Chain which? (number, Enter to finish, p to pop last): "
         )
