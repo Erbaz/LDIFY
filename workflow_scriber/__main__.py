@@ -31,22 +31,26 @@ def cmd_watch(args: argparse.Namespace) -> int:
 
 def cmd_extract(args: argparse.Namespace) -> int:
     from .extract import extract_file
-    from .llm import make_completer
+    from .llm import make_agent
+    from .prompt import SYSTEM_PROMPT
 
     path = flow_path(args.flow) if args.flow else latest_flow()
     if path is None:
         print(f"No recordings in {RECORDED_FLOWS_DIR}. Run watch first.")
         return 1
 
-    complete, model = make_completer()
-    print(f"Asking {model} for scribbles in {path.name} ...")
+    agent = make_agent(SYSTEM_PROMPT)
+    print(f"Asking {agent.model} for scribbles in {path.name} ...")
     try:
-        out_dir, result = extract_file(path, complete, model)
+        out_dir, result = extract_file(path, agent.chat, agent.model)
     except ValueError as exc:
         print(f"No scribbles written.\n{exc}")
         return 1
 
     print(f"Wrote {out_dir}")
+    for entry in result.bundle.get("chain") or []:
+        step = entry.get("scribble") or f'unobserved: {entry.get("unobserved", "")}'
+        print(f"declared {entry['step']}. {entry.get('intent', '')} -> {step}")
     for scribble in result.bundle["scribbles"]:
         print(f"\n{scribble['title']}  [{len(scribble['actions'])} actions]")
         print(f"  {scribble['description']}")

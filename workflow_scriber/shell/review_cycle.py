@@ -6,14 +6,35 @@ import json
 from pathlib import Path
 from typing import Any, Dict, List
 
-from ..extract import extract_file
-from ..llm import make_completer
-from . import judge
+from ..extract import chain_path, extract_file
+from ..llm import make_agent, make_completer
+from ..prompt import SYSTEM_PROMPT
+from . import chat_cycle, judge
 from .ui import Console
 
 
 def _write_json(path: Path, data: Any) -> None:
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def prune_chain(out_dir: Path, removed: List[str]) -> int:
+    """Drop the chain steps whose scribbles the user deleted. Returns how many went.
+
+    A chain that runs into a missing workflow file stops the run, so approving fewer
+    scribbles has to narrow the chain rather than leave a step pointing at nothing.
+    """
+    path = chain_path(out_dir.name)
+    if not removed or not path.is_file():
+        return 0
+    data = json.loads(path.read_text(encoding="utf-8"))
+    gone = set(removed)
+    steps = [step for step in data.get("steps") or [] if step.get("scribble") not in gone]
+    dropped = len(data.get("steps") or []) - len(steps)
+    if not steps:
+        path.unlink()
+    else:
+        _write_json(path, {**data, "steps": steps})
+    return dropped
 
 
 def keep_scribbles(out_dir: Path, kept: List[str]) -> List[str]:
@@ -50,14 +71,15 @@ def _show(console: Console, bundle: Dict[str, Any], notes: Dict[str, Dict[str, s
 
 
 def run(console: Console, flow: Path) -> None:
-    complete, model = make_completer()
-    console.say(f"\nAsking {model} for scribbles in {flow.name} ...")
+    agent = make_agent(SYSTEM_PROMPT)
+    console.say(f"\nAsking {agent.model} for scribbles in {flow.name} ...")
     try:
-        out_dir, result = extract_file(flow, complete, model)
+        out_dir, result = extract_file(flow, agent.chat, agent.model)
     except ValueError as exc:
         console.say(f"No scribbles written.\n{exc}")
         return
 
+    complete, model = make_completer()
     console.say(f"Judging {len(result.workflows)} scribbles ...")
     evaluation = judge.judge(result.bundle, result.workflows, complete)
     _write_json(out_dir / "evaluation.json", judge.payload(evaluation, model))
@@ -70,16 +92,22 @@ def run(console: Console, flow: Path) -> None:
 
     scribbles = result.bundle["scribbles"]
     _show(console, result.bundle, evaluation.notes)
+    if result.bundle.get("chain"):
+        chat_cycle.chain_report(console, result.bundle, out_dir.name)
+        chat_cycle.review(console, agent, result, out_dir)
     picked = console.choose_many(
         [f"{s['id']} - {s['title']}" for s in scribbles],
         "\nKeep which? (e.g. 1,3 or 2-4, all, none): ",
     )
     kept = [scribbles[i]["id"] for i in picked]
     removed = keep_scribbles(out_dir, kept)
+    dropped = prune_chain(out_dir, removed)
 
     console.say(f"\nKept {len(kept)}, deleted {len(removed)}.")
+    if dropped:
+        console.say(f"Chain shortened by {dropped} deleted step(s).")
     for sid in kept:
         console.say(f"  {out_dir / 'workflows' / f'{sid}.json'}")
 
 
-__all__ = ["run", "keep_scribbles"]
+__all__ = ["keep_scribbles", "prune_chain", "run"]

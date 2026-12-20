@@ -1,4 +1,8 @@
-"""Chat model for one-shot extraction, configured like the GUI agent.
+"""The chat model: stateless one-shot calls and one conversation that remembers.
+
+``make_completer`` is a single exchange - system prompt in, answer out, nothing carried
+forward. ``ScribeAgent`` keeps the message list, so the extraction answer and the review
+questions that follow are one conversation instead of two unrelated prompts.
 
 Mirrors ``gui_agent.main.load_llm``. That module cannot be imported because it
 loads .env and builds the agent at import time.
@@ -8,12 +12,14 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Callable, Dict, Tuple
+from typing import Any, Callable, Dict, List, Tuple
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 REQUEST_TIMEOUT_S = 180.0
 
 Completer = Callable[[str, str], str]
+#: One turn of a conversation the caller keeps: ``chat(text) -> reply``.
+Chat = Callable[[str], str]
 
 
 def _load_env() -> None:
@@ -50,15 +56,14 @@ def _content_text(content) -> str:
     )
 
 
-def make_completer() -> Tuple[Completer, str]:
-    """A ``complete(system, user) -> text`` function and the model name."""
+def make_chat_model() -> Tuple[Any, str]:
+    """The configured chat model and its name, with no conversation attached to it."""
     _load_env()
     config = model_config()
     if not config["api_key"]:
         raise RuntimeError(
             "no LLM API key configured: set OPENROUTER_API_KEY or OPENAI_API_KEY in .env"
         )
-    from langchain_core.messages import HumanMessage, SystemMessage
     from langchain_openai import ChatOpenAI
 
     llm = ChatOpenAI(
@@ -68,12 +73,54 @@ def make_completer() -> Tuple[Completer, str]:
         temperature=0,
         request_timeout=REQUEST_TIMEOUT_S,
     )
+    return llm, config["model"]
+
+
+class ScribeAgent:
+    """A chat model that remembers what it was shown.
+
+    The system prompt is sent once, as in any chat, and every turn appends to
+    ``messages``. So a follow-up question about the chain it just wrote needs only
+    the question - the recording transcript is already in the history.
+    """
+
+    def __init__(self, llm, system: str = "", model: str = "") -> None:
+        from langchain_core.messages import SystemMessage
+
+        self.llm = llm
+        self.model = model
+        self.messages: List[Any] = [SystemMessage(content=system)]
+
+    def chat(self, text: str) -> str:
+        """One turn: the whole conversation goes out, the answer comes back remembered."""
+        from langchain_core.messages import AIMessage, HumanMessage
+
+        self.messages.append(HumanMessage(content=text))
+        reply = self.llm.invoke(self.messages)
+        answer = _content_text(reply.content)
+        self.messages.append(AIMessage(content=answer))
+        return answer
+
+
+def make_completer() -> Tuple[Completer, str]:
+    """A ``complete(system, user) -> text`` function and the model name."""
+    llm, model = make_chat_model()
+    from langchain_core.messages import HumanMessage, SystemMessage
 
     def complete(system: str, user: str) -> str:
         reply = llm.invoke([SystemMessage(content=system), HumanMessage(content=user)])
         return _content_text(reply.content)
 
-    return complete, config["model"]
+    return complete, model
 
 
-__all__ = ["Completer", "make_completer", "model_config"]
+def make_agent(system: str) -> ScribeAgent:
+    """A remembered conversation with the configured model."""
+    llm, model = make_chat_model()
+    return ScribeAgent(llm, system, model)
+
+
+__all__ = [
+    "Chat", "Completer", "ScribeAgent", "make_agent", "make_chat_model", "make_completer",
+    "model_config",
+]

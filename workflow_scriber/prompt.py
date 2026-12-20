@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import json
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
-PROMPT_VERSION = "scribbles-6"
+PROMPT_VERSION = "scribbles-8"
 
 _SCHEMA_EXAMPLE = """{
   "recording": {
@@ -141,6 +141,48 @@ COLLAPSING KEYSTROKES
   replaying them one at a time takes ten times as long and re-triggers every popup the
   recording hit.
 
+CHAINING WHAT THE USER DECLARED
+- A DECLARED STEPS section means the user said, before recording, what they intended to do.
+  Mapping those steps to the transcript is this answer's main job. Scribbles stay the reusable
+  units; the chain says which scribble carries out which intent, in which order.
+- Return "chain": one entry per declared step, in the declared order, each with that step's
+  "step" number. Either the recording supports it -
+    {{"step": 1, "scribble": "<an id from your scribbles>", "actions": [1, 2, 3], "wait_s": 2}}
+  - or it does not, and you say so:
+    {{"step": 3, "unobserved": "what the transcript is missing"}}
+- The actions must be recorded numbers that exist, are replayable, run in recording order,
+  belong to that scribble, and appear in no other step.
+- "wait_s" is how long replay should let the screen settle after that step before the next one
+  runs, in seconds, 0 when the next step can start at once. Ground it in the transcript: the
+  user's own pauses are the ``gap_s`` between this step's last action and the next step's first,
+  and what the step just began decides the rest - a browser or window launching, a page loading,
+  a dialog opening all need seconds; a click inside a window already on screen needs none.
+  Omit it for the default of 1 second.
+- Never fill a declared step with actions that did not happen. A step the user planned but the
+  recording does not show is a gap worth reporting, not a hole to paper over; stretching a
+  nearby action to cover it invents a capability that fails at replay.
+- Do not re-plan the user. The chain order is the declared order, even if you would have
+  ordered it differently.
+- With no DECLARED STEPS section, return no "chain" key at all.
+
+AFTER THE ANSWER: TALKING IT THROUGH
+- A human reviews what you wrote in the terminal and can reply to you in this same
+  conversation: ask why you chained it that way, what an action did, or ask for a change.
+- Answer in a few sentences of plain text. No JSON unless a change was asked for, and never
+  repeat the transcript or the full scribble list.
+- For a change, write the prose and end with one fenced JSON block holding the whole revised
+  chain:
+    ```json
+    {{"chain": [{{"step": 1, "scribble": "explorer_open", "actions": [1], "wait_s": 2}}]}}
+    ```
+  Same entries as CHAINING and the same grounding: recorded action ids that exist, are
+  replayable, belong to the scribble named, and appear in no other step; every declared step
+  answered exactly once, with "unobserved" when the recording does not show it.
+- Order and settle times are the human's to decide. When they ask for steps swapped or a
+  longer wait, return that chain - the declared order bound you, not them.
+- Never add an action the recording does not contain to satisfy a request. If what they want
+  cannot be grounded, say what the transcript lacks and leave the chain unchanged.
+
 WHAT TO PRODUCE
 1. annotations: one per recorded action, every action exactly once.
    observed: what the transcript shows, as fact. purpose: what it did for the task, or ""
@@ -185,6 +227,8 @@ WHAT TO PRODUCE
    - A key that extends a selection (+{{DOWN}}, ^a) acts on whatever sits next to the
      focused item, not on a named object. Include it only in a scribble that is about
      selecting several items, and say so in the description.
+3. chain: the declared steps mapped to your scribbles, in the declared order. Omit it when the
+   transcript declares no steps.
 
 LEAST ASSUMPTIONS
 - Describe only what the transcript supports. Never invent steps, apps, files or values.
@@ -195,7 +239,7 @@ LEAST ASSUMPTIONS
   the ones listed above.
 
 OUTPUT
-Only the JSON object, no prose and no code fences. Shape (example values):
+Only the JSON object for this first answer, no prose and no code fences. Shape (example values):
 {_SCHEMA_EXAMPLE}
 """
 
@@ -206,10 +250,25 @@ def _lines(items: List[Dict[str, Any]]) -> str:
 
 def render_user(card: Dict[str, Any]) -> str:
     recording = card["recording"]
+    declared = card.get("declared") or []
+    plan = ""
+    if declared:
+        lines = "\n".join(f"{step['n']}. {step['intent']}" for step in declared)
+        plan = f"\nDECLARED STEPS (planned by the user before recording):\n{lines}\n"
     return (
-        f"RECORDING: id={recording['id']} started={recording['started']}\n\n"
+        f"RECORDING: id={recording['id']} started={recording['started']}\n"
+        f"{plan}\n"
         f"ACTIONS (one JSON object per line):\n{_lines(card['actions'])}\n\n"
         f"TYPING SPANS:\n{_lines(card['typing_spans'])}\n"
+    )
+
+
+def render_retry(errors: List[str]) -> str:
+    """The next turn of a conversation that already holds the transcript and the last answer."""
+    listed = "\n".join(f"- {error}" for error in errors)
+    return (
+        f"YOUR LAST ANSWER FAILED VALIDATION:\n{listed}\n\n"
+        f"Fix it against the transcript above. Return the corrected JSON object only."
     )
 
 
@@ -223,4 +282,18 @@ def render_repair(user: str, previous: str, errors: List[str]) -> str:
     )
 
 
-__all__ = ["PROMPT_VERSION", "SYSTEM_PROMPT", "render_user", "render_repair"]
+def render_chat(question: str, rejected: Optional[List[str]] = None) -> str:
+    """A reviewer's message, and the refusal they are reacting to when there is one."""
+    if not rejected:
+        return f"THE HUMAN ASKS: {question}"
+    listed = "\n".join(f"- {error}" for error in rejected)
+    return (
+        f"YOUR LAST PROPOSAL WAS REFUSED BY VALIDATION:\n{listed}\n\n"
+        f"THE HUMAN ASKS: {question}"
+    )
+
+
+__all__ = [
+    "PROMPT_VERSION", "SYSTEM_PROMPT", "render_chat", "render_repair", "render_retry",
+    "render_user",
+]

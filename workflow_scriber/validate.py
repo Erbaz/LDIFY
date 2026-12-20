@@ -4,8 +4,8 @@ The library is only as trustworthy as this gate: a scribble is a set of recorded
 action ids plus the properties that identify their elements, and both come from a
 model. Anything the recording cannot support - an action that does not exist, a
 property the element does not have, an ambiguous click left unchosen, a typed value
-the keystrokes do not produce - is rejected here, so extraction writes nothing
-rather than something unrunnable.
+the keystrokes do not produce, a declared step filled with actions nobody performed -
+is rejected here, so extraction writes nothing rather than something unrunnable.
 """
 
 from __future__ import annotations
@@ -15,8 +15,9 @@ from typing import Any, Dict, List, Tuple
 from .identity import is_ambiguous, is_valid_choice, recorded_values
 from .normalize import SELECTOR_TOOLS, typed_text, typing_spans
 from .schema import (
-    ID_RE, MAX_DESCRIPTION_LEN, MAX_REQUIRES_LEN, MAX_STATE_SUMMARY_LEN, MAX_TYPED_LEN,
-    REQUIREMENTS, int_list, is_int, is_text, property_list,
+    ID_RE, MAX_DESCRIPTION_LEN, MAX_REQUIRES_LEN, MAX_STATE_SUMMARY_LEN, MAX_STEP_DELAY,
+    MAX_TYPED_LEN, MAX_UNOBSERVED_LEN, REQUIREMENTS, int_list, is_int, is_number, is_text,
+    property_list,
 )
 
 
@@ -259,6 +260,109 @@ def _validate_scribble(
     return errors
 
 
+def validate_chain(
+    response: Dict[str, Any], normalized: Dict[str, Any],
+    *, respect_declared_order: bool = True,
+) -> List[str]:
+    """Whether the answer maps the steps the user declared, inventing none of them.
+
+    A stated plan tempts the model towards actions that never happened, so every number it
+    claims has to be recorded, replayable, inside the scribble it names, and claimed by no
+    other step. A step with nothing behind it is reported as unobserved instead of dropped.
+
+    ``respect_declared_order`` is off for a chain the human asked to re-order: the guard stops
+    the model re-planning the user, and the user is allowed to re-plan themselves.
+    """
+    by_n, position = _indexes(normalized)
+    declared = normalized.get("declared") or []
+    chain = response.get("chain")
+    if not declared:
+        return [] if chain is None else [
+            'answer "scribbles" only: this recording has no declared steps to chain'
+        ]
+    if not isinstance(chain, list) or not chain:
+        return ['chain must hold one entry per declared step, or "unobserved" for each']
+
+    scribbles = {
+        s["id"]: s for s in response.get("scribbles") or []
+        if isinstance(s, dict) and isinstance(s.get("id"), str)
+    }
+    errors: List[str] = []
+    seen: List[int] = []
+    realized: Dict[int, int] = {}
+    for i, entry in enumerate(chain):
+        where = f"chain[{i}]"
+        if not isinstance(entry, dict):
+            errors.append(f"{where} must be an object")
+            continue
+        step = entry.get("step")
+        if not is_int(step):
+            errors.append(f"{where}.step must be the number of a declared step")
+            continue
+        seen.append(step)
+        reason = entry.get("unobserved")
+        if reason is not None:
+            if not is_text(reason):
+                errors.append(f"{where}.unobserved must explain what the transcript lacks")
+            elif len(reason) > MAX_UNOBSERVED_LEN:
+                errors.append(
+                    f"{where}.unobserved must be at most {MAX_UNOBSERVED_LEN} chars"
+                )
+            if entry.get("scribble") or entry.get("actions"):
+                errors.append(f"{where} cannot be unobserved and claim actions too")
+            continue
+        sid = entry.get("scribble")
+        if sid not in scribbles:
+            errors.append(f"{where}.scribble {sid!r} is not one of the returned scribbles")
+            continue
+        actions = int_list(entry.get("actions"))
+        if actions is None:
+            errors.append(f"{where}.actions must be a non-empty list of action ids")
+            continue
+        outside = [n for n in actions if n not in set(scribbles[sid].get("actions") or [])]
+        if outside:
+            errors.append(f"{where}.actions {outside} are not actions of scribble {sid!r}")
+        clashes = sorted({realized[n] for n in actions if n in realized})
+        if clashes:
+            errors.append(f"{where}.actions already realize declared step(s) {clashes}")
+        for n in actions:
+            realized.setdefault(n, step)
+        usable = [n for n in actions if n in by_n]
+        unknown = [n for n in actions if n not in by_n]
+        if unknown:
+            errors.append(f"{where}.actions has unknown action ids {unknown}")
+        not_replayable = [n for n in usable if not by_n[n]["replayable"]]
+        if not_replayable:
+            errors.append(f"{where}.actions {not_replayable} are not replayable")
+        if any(position[a] >= position[b] for a, b in zip(usable, usable[1:])):
+            errors.append(f"{where}.actions must be in recording order")
+        wait = entry.get("wait_s")
+        if wait is not None:
+            if not is_number(wait):
+                errors.append(f"{where}.wait_s must be a number of seconds")
+            elif not 0 <= wait <= MAX_STEP_DELAY:
+                errors.append(
+                    f"{where}.wait_s must be between 0 and {MAX_STEP_DELAY:g} seconds; "
+                    "a longer recorded pause is the user thinking, not the screen settling"
+                )
+
+    wanted = [d["n"] for d in declared]
+    missing = [n for n in wanted if n not in seen]
+    repeated = sorted({n for n in seen if seen.count(n) > 1})
+    undeclared = [n for n in seen if n not in wanted]
+    if missing or repeated or undeclared:
+        errors.append(
+            "chain must answer every declared step exactly once: "
+            f"missing {missing}, repeated {repeated}, not declared {undeclared}"
+        )
+    elif respect_declared_order and seen != wanted:
+        errors.append(
+            f"chain must follow the declared order {wanted}, not {seen}: the user planned "
+            "this workflow, and re-ordering it is theirs to do"
+        )
+    return errors
+
+
 def validate(response: Any, normalized: Dict[str, Any]) -> List[str]:
     """Every reason the response cannot be materialized. Empty means valid."""
     if not isinstance(response, dict):
@@ -286,7 +390,8 @@ def validate(response: Any, normalized: Dict[str, Any]) -> List[str]:
         errors.extend(_validate_scribble(
             i, scribble, by_n, position, ids, action_sets,
         ))
+    errors.extend(validate_chain(response, normalized))
     return errors
 
 
-__all__ = ["validate"]
+__all__ = ["validate", "validate_chain"]

@@ -145,5 +145,44 @@ class RunChainTest(unittest.TestCase):
         self.replay.assert_not_called()
 
 
+    def step(self, n, sid, **extra):
+        return {
+            "n": n, "recording": "r", "scribble": sid, "workflow": f"workflows/{sid}.json",
+            "title": sid.upper(), "start_state": {}, "end_state": {}, **extra,
+        }
+
+    def written(self, *steps):
+        path = self.dir / "authored.json"
+        payload = {"chain": {"id": "c", "name": "c", "step_delay": 0.5}, "steps": list(steps)}
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        return path
+
+    def waits(self):
+        """The sleeps that are step gaps, not the five-second countdown."""
+        return [call.args[0] for call in self.sleep.call_args_list if call.args != (1,)]
+
+    def test_each_step_waits_the_time_it_asked_for(self):
+        self.replay.return_value = 0
+        path = self.written(self.step(1, "a", delay_s=4), self.step(2, "b"))
+        ui, out = scripted_console("y")
+        chain_cycle.run_chain(ui, path)
+        self.assertEqual(self.waits(), [4.0])
+        self.assertIn("settling 4s before the next step", out.getvalue())
+
+    def test_a_step_that_said_nothing_uses_the_chain_default(self):
+        self.replay.return_value = 0
+        path = self.written(self.step(1, "a"), self.step(2, "b", delay_s=0))
+        ui, _ = scripted_console("y")
+        chain_cycle.run_chain(ui, path)
+        self.assertEqual(self.waits(), [0.5])
+
+    def test_a_wait_that_is_not_a_number_falls_back(self):
+        self.replay.return_value = 0
+        path = self.written(self.step(1, "a", delay_s="until it loads"), self.step(2, "b"))
+        ui, _ = scripted_console("y")
+        chain_cycle.run_chain(ui, path)
+        self.assertEqual(self.waits(), [0.5])
+
+
 if __name__ == "__main__":
     unittest.main()

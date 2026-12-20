@@ -4,10 +4,12 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from workflow_scriber import extract as extract_module
 from workflow_scriber.extract import Extraction
 from workflow_scriber.shell import review_cycle
 from workflow_scriber.tests._fixtures import (
-    FakeCompleter, library_bundle, library_workflows, scripted_console, write_library,
+    FakeAgent, FakeCompleter, library_bundle, library_workflows, planned_flow,
+    scripted_console, write_library,
 )
 
 JUDGE_REPLY = json.dumps({"scribbles": [
@@ -70,6 +72,56 @@ class KeepScribblesTest(unittest.TestCase):
         )
 
 
+class ChainPruningTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.chains = Path(tmp.name) / "chains"
+        self.chains.mkdir()
+        self.rec_dir = Path(tmp.name) / "case1"
+        patcher = patch.object(extract_module, "CHAINS_DIR", self.chains)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def write_chain(self, *scribbles):
+        payload = {
+            "chain": {"id": "chain_case1", "name": "case1"},
+            "steps": [
+                {"n": n, "recording": "case1", "scribble": sid,
+                 "workflow": f"workflows/{sid}.json"}
+                for n, sid in enumerate(scribbles, start=1)
+            ],
+        }
+        (self.chains / "case1.json").write_text(
+            json.dumps(payload), encoding="utf-8"
+        )
+        return payload
+
+    def steps(self):
+        data = json.loads((self.chains / "case1.json").read_text(encoding="utf-8"))
+        return [step["scribble"] for step in data["steps"]]
+
+    def test_a_deleted_scribble_is_removed_from_the_chain(self):
+        self.write_chain("explorer_open", "explorer_delete", "explorer_close")
+        dropped = review_cycle.prune_chain(self.rec_dir, ["explorer_delete"])
+        self.assertEqual(dropped, 1)
+        self.assertEqual(self.steps(), ["explorer_open", "explorer_close"])
+
+    def test_a_chain_that_nothing_left_runs_is_deleted(self):
+        self.write_chain("explorer_open")
+        self.assertEqual(review_cycle.prune_chain(self.rec_dir, ["explorer_open"]), 1)
+        self.assertFalse((self.chains / "case1.json").exists())
+
+    def test_a_recording_that_declared_nothing_has_no_chain_to_prune(self):
+        self.assertEqual(review_cycle.prune_chain(self.rec_dir, ["explorer_open"]), 0)
+        self.assertEqual(list(self.chains.iterdir()), [])
+
+    def test_approving_everything_leaves_the_chain_as_written(self):
+        self.write_chain("explorer_open", "explorer_delete")
+        self.assertEqual(review_cycle.prune_chain(self.rec_dir, []), 0)
+        self.assertEqual(self.steps(), ["explorer_open", "explorer_delete"])
+
+
 class RunTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -77,6 +129,11 @@ class RunTest(unittest.TestCase):
         self.rec_dir = write_library(Path(tmp.name))
         for name in ("context.json", "llm_responses.json"):
             (self.rec_dir / name).write_text("{}", encoding="utf-8")
+        self.chains = Path(tmp.name) / "chains"
+        self.chains.mkdir()
+        patcher = patch.object(extract_module, "CHAINS_DIR", self.chains)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.result = Extraction(
             recording_id="case1", card={}, bundle=library_bundle(),
             workflows=library_workflows(),
@@ -84,7 +141,8 @@ class RunTest(unittest.TestCase):
 
     def run_cycle(self, answers, *replies):
         ui, out = scripted_console(*answers)
-        with patch(f"{TARGET}.make_completer",
+        with patch(f"{TARGET}.make_agent", return_value=FakeAgent(*replies)), \
+             patch(f"{TARGET}.make_completer",
                    return_value=(FakeCompleter(*replies), "test-model")), \
              patch(f"{TARGET}.extract_file", return_value=(self.rec_dir, self.result)):
             review_cycle.run(ui, Path("case1.json"))
@@ -138,6 +196,33 @@ class RunTest(unittest.TestCase):
         self.assertIn("no valid answer", text)
         self.assertFalse((self.rec_dir / "evaluation.json").exists())
         self.assertEqual(len(self.kept_ids()), 2)
+
+
+    def test_a_declared_plan_is_shown_with_the_step_it_could_not_find(self):
+        self.result.bundle["chain"] = [
+            {"step": 1, "intent": "open explorer", "scribble": "explorer_open",
+             "actions": [1], "wait_s": 4},
+            {"step": 2, "intent": "sign in",
+             "unobserved": "no password was ever typed"},
+        ]
+        text = self.run_cycle(["3", "all"], JUDGE_REPLY)
+        self.assertIn("1. open explorer -> explorer_open (then 4s)", text)
+        self.assertIn("2. sign in -> NOT OBSERVED: no password was ever typed", text)
+
+    def test_deleting_a_step_narrows_the_saved_chain(self):
+        (self.chains / "case1.json").write_text(json.dumps({
+            "chain": {"id": "chain_case1"},
+            "steps": [
+                {"n": 1, "recording": "case1", "scribble": "explorer_open",
+                 "workflow": "workflows/explorer_open.json"},
+                {"n": 2, "recording": "case1", "scribble": "explorer_delete",
+                 "workflow": "workflows/explorer_delete.json"},
+            ],
+        }), encoding="utf-8")
+        text = self.run_cycle(["1"], JUDGE_REPLY)
+        self.assertIn("Chain shortened by 1 deleted step(s).", text)
+        data = json.loads((self.chains / "case1.json").read_text(encoding="utf-8"))
+        self.assertEqual([s["scribble"] for s in data["steps"]], ["explorer_open"])
 
 
 if __name__ == "__main__":

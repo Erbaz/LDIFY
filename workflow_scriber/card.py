@@ -19,7 +19,11 @@ def _compact_visible(visible: List[Dict[str, Any]]) -> List[str]:
 
 
 def context_card(normalized: Dict[str, Any]) -> Dict[str, Any]:
-    """What the LLM sees: compact per-action facts, empty fields dropped."""
+    """What the LLM sees: compact per-action facts, empty fields dropped.
+
+    ``declared`` passes through untouched: the steps a user planned before recording are the
+    one piece of evidence that cannot be recovered from the transcript.
+    """
     actions = []
     for action in normalized["actions"]:
         item = {
@@ -44,6 +48,7 @@ def context_card(normalized: Dict[str, Any]) -> Dict[str, Any]:
             {key: value for key, value in span.items() if value is not None}
             for span in normalized["typing_spans"]
         ],
+        "declared": normalized.get("declared") or [],
     }
 
 

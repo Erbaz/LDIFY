@@ -191,6 +191,23 @@ def typing_spans(actions: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     ]
 
 
+def declared_steps(values: Any) -> List[Dict[str, Any]]:
+    """The steps a user said they intended, numbered from 1 in the order given.
+
+    Accepts plain strings and the ``{n, intent}`` records stored in a flow, so the shell,
+    the watcher and an already-written recording all reach the prompt the same way. Blank
+    entries are dropped and the numbering redone: a step the model is told about has to be
+    answerable, and a gap in the numbers would be indistinguishable from a skipped step.
+    """
+    out: List[Dict[str, Any]] = []
+    for item in values or []:
+        intent = item.get("intent") if isinstance(item, dict) else item
+        intent = str(intent or "").strip()
+        if intent:
+            out.append({"n": len(out) + 1, "intent": intent})
+    return out
+
+
 def normalize(flow: Dict[str, Any]) -> Dict[str, Any]:
     raw = flow.get("actions") or []
     actions = [_normalize_action(i, a) for i, a in enumerate(raw)]
@@ -214,14 +231,16 @@ def normalize(flow: Dict[str, Any]) -> Dict[str, Any]:
         after = following["focus"] if following else None
         action["focus_after"] = None if same_control(after, action["focus"]) else after
 
+    session = flow.get("session") or {}
     return {
-        "session": flow.get("session") or {},
+        "session": session,
         "actions": actions,
         "typing_spans": typing_spans(actions),
+        "declared": declared_steps(session.get("declared")),
     }
 
 
 __all__ = [
-    "REPLAYABLE_TOOLS", "SELECTOR_TOOLS", "key_text", "normalize", "typed_text",
-    "typing_spans",
+    "REPLAYABLE_TOOLS", "SELECTOR_TOOLS", "declared_steps", "key_text", "normalize",
+    "typed_text", "typing_spans",
 ]

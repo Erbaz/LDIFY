@@ -9,13 +9,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from .. import replay
+from .. import __version__, replay
 from ..chain import chainable
-from ..extract import LIBRARY_DIR
+from ..extract import CHAINS_DIR, LIBRARY_DIR
+from ..schema import DEFAULT_STEP_DELAY
 from . import catalog, replay_cycle
 from .ui import Console
-
-CHAINS_DIR = Path(__file__).resolve().parent.parent / "scribble_chains"
 
 _POINTER = re.compile(r"^[pP](op)?$")
 
@@ -51,9 +50,11 @@ def _blocked(
 
 def _ask_delay(console: Console) -> float:
     while True:
-        answer = console.ask("Delay between steps in seconds (Enter for 1): ")
+        answer = console.ask(
+            f"Delay between steps in seconds (Enter for {DEFAULT_STEP_DELAY:g}): "
+        )
         if not answer:
-            return 1.0
+            return DEFAULT_STEP_DELAY
         try:
             delay = float(answer)
         except ValueError:
@@ -75,7 +76,7 @@ def _save(chain: List[catalog.Scribble], name: str, step_delay: float) -> Path:
             "id": chain_id,
             "name": name or chain_id,
             "created": datetime.now().isoformat(timespec="seconds"),
-            "scriber": "0.8.0",
+            "scriber": __version__,
             "note": "ordered scribble chain; executed in order by workflow_scriber.shell.chain_cycle",
             "step_delay": step_delay,
         },
@@ -168,6 +169,24 @@ def _chains() -> List[Path]:
     return sorted(path for path in CHAINS_DIR.glob("*.json") if path.is_file())
 
 
+def _chain_delay(data: Dict[str, Any]) -> float:
+    """What the chain as a whole waits between steps, for steps that do not say otherwise."""
+    value = (data.get("chain") or {}).get("step_delay", DEFAULT_STEP_DELAY)
+    try:
+        return max(0.0, float(value))
+    except (TypeError, ValueError):
+        return DEFAULT_STEP_DELAY
+
+
+def _delay(step: Dict[str, Any], default: float) -> float:
+    """The settle time this step was recorded as needing before the next one runs."""
+    try:
+        value = step.get("delay_s")
+        return default if value is None else max(0.0, float(value))
+    except (TypeError, ValueError):
+        return default
+
+
 def run_chain(console: Console, path: Optional[Path] = None) -> None:
     """Execute a saved chain step by step with the normal replay function."""
     if path is None:
@@ -204,9 +223,9 @@ def run_chain(console: Console, path: Optional[Path] = None) -> None:
         console.say("Chain has no steps.")
         return
 
-    step_delay = float((data.get("chain") or {}).get("step_delay", 1.0))
+    default = _chain_delay(data)
     _notice(console, steps[0].get("start_state") or {})
-    console.say(f"Delay between steps: {step_delay:g}s")
+    console.say(f"Delay between steps: {default:g}s unless a step sets its own")
     if not console.confirm("Start chain?"):
         return
     for remaining in range(5, 0, -1):
@@ -222,7 +241,9 @@ def run_chain(console: Console, path: Optional[Path] = None) -> None:
             console.say(f"Chain stopped at step {index} ({title}), exit {code}.")
             return
         if index < len(steps):
-            time.sleep(step_delay)
+            wait = _delay(step, default)
+            console.say(f"  settling {wait:g}s before the next step")
+            time.sleep(wait)
 
     console.say(f"\nChain complete: {len(steps)} step(s).")
 

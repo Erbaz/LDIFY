@@ -5,8 +5,11 @@ from workflow_scriber.fingerprint import Fingerprint
 from workflow_scriber.identity import identity_of
 from workflow_scriber.materialize import describe_scribbles, workflow_flow
 from workflow_scriber.normalize import normalize
+from workflow_scriber.prompt import SYSTEM_PROMPT, render_user
 from workflow_scriber.snapshot import DiscoveredElement
-from workflow_scriber.tests._fixtures import flow, valid_response
+from workflow_scriber.tests._fixtures import (
+    DECLARED, flow, planned_flow, planned_response, valid_response,
+)
 from workflow_scriber.validate import validate
 from workflow_scriber.win32_input import chord_sendkeys, escape_sendkeys
 
@@ -449,6 +452,108 @@ class SendKeysSyntaxTest(unittest.TestCase):
     def test_only_a_doubled_brace_is_a_brace(self):
         self.assertEqual(escape_sendkeys("a{b}c"), "a{{}b{}}c")
         self.assertEqual(escape_sendkeys(URL), URL)
+
+
+class DeclaredChainTest(unittest.TestCase):
+    """The gate on a mapped plan: an answer must not be able to fill a step by invention."""
+
+    def setUp(self):
+        self.normalized = normalize(planned_flow())
+        self.response = planned_response()
+
+    def errors(self):
+        return validate(self.response, self.normalized)
+
+    def assertError(self, fragment):
+        errors = self.errors()
+        self.assertTrue(any(fragment in e for e in errors), errors)
+
+    def test_a_plan_the_recording_supports_is_valid(self):
+        self.assertEqual(self.errors(), [])
+
+    def test_a_wait_of_zero_means_start_the_next_step_at_once(self):
+        self.response["chain"][0]["wait_s"] = 0
+        self.assertEqual(self.errors(), [])
+
+    def test_a_wait_the_recording_cannot_explain_is_rejected(self):
+        self.response["chain"][0]["wait_s"] = 3600
+        self.assertError("wait_s must be between 0 and 60")
+
+    def test_a_wait_has_to_be_a_number_of_seconds(self):
+        self.response["chain"][0]["wait_s"] = "a couple"
+        self.assertError("wait_s must be a number of seconds")
+
+    def test_the_prompt_grounds_a_wait_in_the_pauses_the_user_made(self):
+        section = SYSTEM_PROMPT.split("CHAINING WHAT THE USER DECLARED", 1)[1]
+        section = section.split("WHAT TO PRODUCE", 1)[0]
+        self.assertIn("wait_s", section)
+        self.assertIn("gap_s", section)
+
+    def test_the_plan_reaches_the_prompt_with_the_actions(self):
+        card = context_card(self.normalized)
+        self.assertEqual([step["intent"] for step in card["declared"]], DECLARED)
+        user = render_user(card)
+        self.assertIn("DECLARED STEPS", user)
+        self.assertIn("2. Create a folder named Test", user)
+
+    def test_an_undecomposed_recording_gets_no_plan_section(self):
+        card = context_card(normalize(flow()))
+        self.assertEqual(card["declared"], [])
+        self.assertNotIn("DECLARED STEPS", render_user(card))
+
+    def test_a_declared_step_left_unanswered_is_rejected(self):
+        self.response["chain"].pop()
+        self.assertError("missing [2]")
+
+    def test_an_empty_chain_still_has_to_answer_the_plan(self):
+        self.response["chain"] = []
+        self.assertError("chain must hold one entry per declared step")
+
+    def test_a_step_the_recording_does_not_support_is_reported_not_invented(self):
+        self.response["chain"][1] = {
+            "step": 2, "unobserved": "no folder was ever named; typing stopped at action 8",
+        }
+        self.assertEqual(self.errors(), [])
+
+    def test_an_unobserved_step_has_to_say_why(self):
+        self.response["chain"][1] = {"step": 2, "unobserved": "  "}
+        self.assertError("unobserved must explain")
+
+    def test_an_unobserved_step_cannot_also_claim_actions(self):
+        self.response["chain"][1] = {
+            "step": 2, "unobserved": "nothing named the folder", "actions": [4],
+        }
+        self.assertError("cannot be unobserved and claim actions too")
+
+    def test_only_a_returned_scribble_can_carry_a_step(self):
+        self.response["chain"][0]["scribble"] = "explorer_do_anything"
+        self.assertError("is not one of the returned scribbles")
+
+    def test_a_step_cannot_reach_outside_its_scribble(self):
+        self.response["chain"][1]["actions"] = [4, 9]
+        self.assertError("are not actions of scribble")
+
+    def test_one_action_cannot_realize_two_steps(self):
+        self.response["chain"][0]["actions"] = [1, 2]
+        self.assertError("already realize declared step")
+
+    def test_a_step_has_to_run_in_recording_order(self):
+        self.response["chain"][1]["actions"] = [2, 8, 4]
+        self.assertError("must be in recording order")
+
+    def test_a_step_number_the_user_never_declared(self):
+        self.response["chain"][0]["step"] = 5
+        self.assertError("not declared [5]")
+
+    def test_the_order_is_the_users_not_the_models(self):
+        self.response["chain"].reverse()
+        self.assertError("must follow the declared order [1, 2], not [2, 1]")
+
+    def test_a_chain_without_a_declared_plan_is_rejected(self):
+        self.assertEqual(
+            validate(planned_response(), normalize(flow()))[0],
+            'answer "scribbles" only: this recording has no declared steps to chain',
+        )
 
 
 if __name__ == "__main__":

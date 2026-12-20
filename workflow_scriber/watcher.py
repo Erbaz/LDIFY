@@ -29,6 +29,7 @@ import win32process
 from . import __version__
 from .discovery import DiscoveryIndex
 from .events import STATE_EVENTS, _NAMES
+from .normalize import declared_steps
 from .recorder import Record, Recorder
 from .snapshot import DEFAULT_MAX_DEPTH
 from .state import focused_element
@@ -187,7 +188,8 @@ def _print_record(record: Record, n: int) -> None:
 
 
 def _write_session(
-    records: list, out: Path, session_id: str, started: str
+    records: list, out: Path, session_id: str, started: str,
+    declared: Optional[list] = None,
 ) -> None:
     actions = []
     for n, record in enumerate(records, start=1):
@@ -225,6 +227,9 @@ def _write_session(
         },
         "actions": actions,
     }
+    steps = declared_steps(declared)
+    if steps:
+        session["session"]["declared"] = steps
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(
         json.dumps(session, indent=2, ensure_ascii=False), encoding="utf-8"
@@ -233,7 +238,7 @@ def _write_session(
 
 def watch(
     out: Path, max_depth: int = DEFAULT_MAX_DEPTH, quiet: bool = False,
-    events: bool = False,
+    events: bool = False, declared: Optional[list] = None,
 ) -> int:
     out.parent.mkdir(parents=True, exist_ok=True)
 
@@ -245,6 +250,7 @@ def watch(
 
     started = _iso()
     session_id = "s_" + datetime.now().strftime("%Y%m%d_%H%M%S")
+    steps = declared_steps(declared)
 
     if not quiet:
         print(
@@ -253,6 +259,10 @@ def watch(
             flush=True,
         )
         print(f"State log: {state_log}", flush=True)
+        if steps:
+            print("Declared steps, for the extractor to map:", flush=True)
+            for step in steps:
+                print(f"  {step['n']}. {step['intent']}", flush=True)
         print(
             f"Watching. Do your thing; {STOP_COMBO} or Ctrl+C to stop.", flush=True
         )
@@ -373,7 +383,7 @@ def watch(
         recorder.stop_polling()
         recorder.capture_state("final")
         records = recorder.flush()
-        _write_session(records, out, session_id, started)
+        _write_session(records, out, session_id, started, steps)
         print("", flush=True)
         print(f"Done. {len(records)} actions written to {out}", flush=True)
         if reporter is not None:

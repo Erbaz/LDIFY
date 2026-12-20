@@ -112,6 +112,29 @@ def valid_response() -> Dict[str, Any]:
     return copy.deepcopy(VALID_RESPONSE)
 
 
+#: What the user said they intended, before pressing record.
+DECLARED = ["Open File Explorer", "Create a folder named Test"]
+
+
+def planned_flow() -> Dict[str, Any]:
+    """The same recording, declared as a two-step chain."""
+    data = flow()
+    data["session"]["declared"] = [
+        {"n": n, "intent": intent} for n, intent in enumerate(DECLARED, start=1)
+    ]
+    return data
+
+
+def planned_response() -> Dict[str, Any]:
+    """The answer that maps those steps: step 2 reuses a subset of its scribble."""
+    data = valid_response()
+    data["chain"] = [
+        {"step": 1, "scribble": "open_file_explorer", "actions": [1], "wait_s": 3},
+        {"step": 2, "scribble": "explorer_create_folder", "actions": [2, 4, 5, 6, 7, 8]},
+    ]
+    return data
+
+
 # --- an extracted library, as extract.write leaves it -------------------------
 
 def library_bundle() -> Dict[str, Any]:
@@ -204,6 +227,20 @@ class FakeCompleter:
 
     def __call__(self, system, user):
         self.calls.append((system, user))
+        return self.replies.pop(0) if self.replies else "{}"
+
+
+class FakeAgent:
+    """A ScribeAgent double: one remembered conversation, replies handed out in order."""
+
+    model = "test-model"
+
+    def __init__(self, *replies):
+        self.replies = list(replies)
+        self.messages = []
+
+    def chat(self, text):
+        self.messages.append(text)
         return self.replies.pop(0) if self.replies else "{}"
 
 

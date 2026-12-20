@@ -6,7 +6,7 @@ from . import chain_cycle, record_cycle, replay_cycle, review_cycle
 from .ui import Console
 
 MENU = (
-    "Record a flow (watcher)",
+    "Record a flow (declare its steps first)",
     "Replay a scribble",
     "Chain scribbles",
     "Run a scribble chain",

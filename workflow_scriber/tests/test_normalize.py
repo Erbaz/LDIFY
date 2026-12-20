@@ -1,7 +1,9 @@
 import unittest
 
-from workflow_scriber.normalize import key_text, normalize, typed_text
-from workflow_scriber.tests._fixtures import flow
+from workflow_scriber.normalize import (
+    declared_steps, key_text, normalize, typed_text,
+)
+from workflow_scriber.tests._fixtures import DECLARED, flow, planned_flow
 
 
 class KeyTextTest(unittest.TestCase):
@@ -139,6 +141,33 @@ class NormalizeTest(unittest.TestCase):
         result = normalize(old)
         self.assertEqual([a["n"] for a in result["actions"]], [1, 2])
         self.assertEqual(result["typing_spans"][0]["text"], "ab")
+
+
+class DeclaredStepsTest(unittest.TestCase):
+    def test_plain_steps_number_in_the_order_given(self):
+        self.assertEqual(
+            declared_steps(["open chrome", "sign in"]),
+            [{"n": 1, "intent": "open chrome"}, {"n": 2, "intent": "sign in"}],
+        )
+
+    def test_a_blank_step_ends_the_list_rather_than_becoming_an_answerable_gap(self):
+        self.assertEqual(declared_steps(["", "  ", "sign in"]), [{"n": 1, "intent": "sign in"}])
+        self.assertEqual(declared_steps(None), [])
+
+    def test_the_numbers_stored_in_a_flow_are_recounted_not_trusted(self):
+        self.assertEqual(
+            declared_steps([{"n": 7, "intent": "open chrome"}, {"n": 8, "intent": "  "}]),
+            [{"n": 1, "intent": "open chrome"}],
+        )
+
+    def test_normalize_carries_the_plan_onto_the_card(self):
+        self.assertEqual(
+            normalize(planned_flow())["declared"],
+            [{"n": 1, "intent": DECLARED[0]}, {"n": 2, "intent": DECLARED[1]}],
+        )
+
+    def test_a_recording_without_a_plan_carries_none(self):
+        self.assertEqual(normalize(flow())["declared"], [])
 
 
 if __name__ == "__main__":
