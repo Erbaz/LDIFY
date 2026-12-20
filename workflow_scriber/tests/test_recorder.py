@@ -336,18 +336,17 @@ class RecorderContextTest(unittest.TestCase):
         self.assertEqual(record.focus["name"], "Address")
         self.assertEqual(key.focus["name"], "Address")
         self.assertEqual(key.args["key"], "a")
-        self.assertFalse(key.redacted)
 
-    def test_password_text_is_redacted(self):
+    def test_password_text_is_recorded(self):
         self.focus = {"control_type": "EditControl", "name": "Password",
                       "is_password": True}
         lower = self.recorder.on_key("a", frozenset(), ts="ts")
         upper = self.recorder.on_key("a", frozenset({"shift"}), ts="ts")
+        punct = self.recorder.on_key(";", frozenset({"shift"}), ts="ts")
         enter = self.recorder.on_key("enter", frozenset(), ts="ts")
-        for record in (lower, upper):
-            self.assertTrue(record.redacted)
-            self.assertEqual(record.args["key"], "")
-        self.assertFalse(enter.redacted)
+        for record, key in zip((lower, upper, punct), ("a", "+a", "+;")):
+            self.assertEqual(record.args["key"], key)
+            self.assertEqual(record.note, "")
         self.assertEqual(enter.args["key"], "{ENTER}")
 
     def test_failing_focus_provider(self):

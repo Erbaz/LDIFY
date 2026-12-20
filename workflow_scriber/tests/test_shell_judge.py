@@ -34,12 +34,6 @@ class CardTest(unittest.TestCase):
         for key in ("ts", "point", "window", "visible"):
             self.assertNotIn(key, action)
 
-    def test_redacted_action_is_flagged(self):
-        workflows = library_workflows()
-        workflows["explorer_delete"]["actions"][0]["redacted"] = True
-        card = judge.card(library_bundle(), workflows)
-        self.assertTrue(card["scribbles"][1]["actions"][0]["redacted"])
-
     def test_user_prompt_lists_every_scribble(self):
         text = judge.render_user(self.card)
         self.assertIn("Delete a file", text)

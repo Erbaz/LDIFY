@@ -2,14 +2,15 @@
 
 A scribble becomes a raw-flow subset: the recorded actions are copied here, never
 rewritten, so what runs is exactly what was captured, renumbered and reduced to
-the actions the model selected. The only thing built rather than copied is the
-selector order, because that order decides which element a click reaches.
+the actions the model selected. Two things are built rather than copied, because
+both decide what reaches the screen: the selector order, and one ``press_key``
+carrying the text a run of keystrokes left in a field.
 """
 
 from __future__ import annotations
 
 import copy
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 from . import __version__
 from .identity import (
@@ -17,6 +18,7 @@ from .identity import (
 )
 from .normalize import SELECTOR_TOOLS
 from .schema import property_list
+from .win32_input import chord_sendkeys, escape_sendkeys
 
 
 def identify_pairs(scribble: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -46,12 +48,49 @@ def describe_scribbles(response: Dict[str, Any]) -> List[Dict[str, Any]]:
             "actions": scribble["actions"],
             "identify": identify_pairs(scribble),
             "steps": [
-                {"intent": step["intent"], "actions": step["actions"]}
+                {key: step[key] for key in ("intent", "actions", "typed") if step.get(key)}
                 for step in scribble["steps"]
             ],
             "workflow": f'workflows/{scribble["id"]}.json',
         })
     return out
+
+
+def _collapses(scribble: Dict[str, Any]) -> Dict[int, Tuple[str, List[int]]]:
+    """Typed steps, keyed by the first recorded action they replace."""
+    out: Dict[int, Tuple[str, List[int]]] = {}
+    for step in scribble.get("steps") or []:
+        if not isinstance(step, dict) or not isinstance(step.get("typed"), str):
+            continue
+        numbers = [n for n in step.get("actions") or [] if isinstance(n, int)]
+        if step["typed"] and len(numbers) > 1:
+            out[numbers[0]] = (step["typed"], numbers)
+    return out
+
+
+def _collapsed(typed: str, numbers: List[int], raw_by_n: Dict[int, Dict]) -> Dict[str, Any]:
+    """One press_key holding the text a run of keystrokes left in the field.
+
+    The run's own keys cannot be copied: replaying them types the same characters one
+    call at a time, which is the thing being collapsed. ``source_n`` keeps the ids this
+    action stands for, so a correction can be traced back to the recording.
+    """
+    first = raw_by_n.get(numbers[0]) or {}
+    last = raw_by_n.get(numbers[-1]) or first
+    action: Dict[str, Any] = {
+        "n": 0,
+        "ts": first.get("ts", ""),
+        "tool": "press_key",
+        "args": {"key": escape_sendkeys(typed)},
+        "typed": typed,
+        "source_n": list(numbers),
+        "note": f"Collapsed {len(numbers)} recorded keystrokes into the text the field holds.",
+    }
+    for key in ("focus", "window", "state_before", "state_after"):
+        source = last if key == "state_after" else first
+        if source.get(key):
+            action[key] = copy.deepcopy(source[key])
+    return action
 
 
 def workflow_flow(
@@ -68,12 +107,22 @@ def workflow_flow(
     """
     raw_by_n = {a.get("n", i + 1): a for i, a in enumerate(flow.get("actions") or [])}
     choices = {pair["action"]: pair["by"] for pair in identify_pairs(scribble)}
+    collapses = _collapses(scribble)
+    covered = {n for _, numbers in collapses.values() for n in numbers[1:]}
     actions = []
-    for new_n, source_n in enumerate(scribble["actions"], start=1):
+    for source_n in scribble["actions"]:
+        if source_n in covered:
+            continue
+        if source_n in collapses:
+            typed, numbers = collapses[source_n]
+            actions.append(_collapsed(typed, numbers, raw_by_n))
+            continue
         action = copy.deepcopy(raw_by_n[source_n])
         action.pop("visible", None)
-        action["n"] = new_n
         action["source_n"] = source_n
+        if action.get("tool") == "press_key":
+            args = action.setdefault("args", {})
+            args["key"] = chord_sendkeys(args.get("key", ""))
         identity = action.get("identity") or {}
         if identity:
             action["identity"] = {
@@ -110,6 +159,8 @@ def workflow_flow(
         if chosen:
             args["identify_by"] = list(choices[source_n])
         actions.append(action)
+    for new_n, action in enumerate(actions, start=1):
+        action["n"] = new_n
 
     source_session = flow.get("session") or {}
     session: Dict[str, Any] = {
@@ -119,7 +170,8 @@ def workflow_flow(
         "source_flow": source_flow,
         "scribble": scribble["id"],
         "note": "Scribble. Actions are copied from the source flow; "
-                "source_n is the recorded action number.",
+                "source_n is the recorded action number, or the numbers a typed "
+                "action collapses.",
     }
     if source_session.get("pruned"):
         session["pruned"] = True

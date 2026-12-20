@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, List
 
-PROMPT_VERSION = "scribbles-5"
+PROMPT_VERSION = "scribbles-6"
 
 _SCHEMA_EXAMPLE = """{
   "recording": {
@@ -78,8 +78,8 @@ READING THE TRANSCRIPT
   (^ ctrl, % alt, + shift, {{ENTER}}, {{TAB}}).
 - button: the mouse button used for a click. "right" means a context menu or jump
   list was opened, not a normal left click; "double_click": true means two clicks.
-- text: the character a press_key typed. typing_spans group consecutive typed characters
-  that went to the same focused control.
+- text: the character a press_key typed. typing_spans group the keystrokes that went to the
+  same focused control and report the text the control is left holding - backspaces included.
 - focus: the element that had keyboard focus. This is what a key press acts on.
 - target: the element the recorder found under the cursor at a click. It is often a cell or
   a decoration, and in file lists it can name a different row than the one the user picked.
@@ -122,6 +122,25 @@ IDENTIFYING THE ELEMENT
   scribble and say why in its annotation. A click that cannot be aimed reliably is not a
   reusable capability. Key presses need no identify entry; they act on whatever is focused.
 
+COLLAPSING KEYSTROKES
+- Typing one value is one step, not one step per character. When the keys of a step all go
+  to the same focused control and only write characters, give that step
+  {{"intent": "...", "actions": [8, 9, 10, 11, 12, 13], "typed": "https:"}} and code writes
+  a single key press of that text.
+- typing_spans already list those runs, with "text" being what the control holds when the
+  run ends: backspaces are applied, so 19 keys and 3 corrections read as one value. Copy
+  that text exactly. A "typed" that the recorded keys do not produce is rejected.
+- Write the characters, never key syntax: "typed" holds a colon, not "+;", a capital
+  letter, not "+t", and a space, not "{{SPACE}}". Code handles the syntax.
+- A key that moves focus or fires a command ({{TAB}}, {{ENTER}}, {{ESC}}, {{UP}}, ^a,
+  %{{F4}}) is not part of a typed value: it has its own step, because it is a distinct
+  thing the user did.
+  So typing a URL is "Select the address bar" ({{TAB}}), then the typed value, then
+  "Open it" ({{ENTER}}) - three steps, three replayed key presses.
+- A step that leaves several keystrokes uncollapsed is rejected: they are the same act, and
+  replaying them one at a time takes ten times as long and re-triggers every popup the
+  recording hit.
+
 WHAT TO PRODUCE
 1. annotations: one per recorded action, every action exactly once.
    observed: what the transcript shows, as fact. purpose: what it did for the task, or ""
@@ -141,7 +160,8 @@ WHAT TO PRODUCE
    - identify: the property choices from IDENTIFYING THE ELEMENT, one entry per included
      action whose identity shows a shared attribute. Use [] when no included action does.
    - steps: split those actions into consecutive groups, each with a short intent. Every
-     action is in exactly one step, in order. A one-action scribble has one step.
+     action is in exactly one step, in order. A one-action scribble has one step. A step
+     that enters a value carries "typed" as well - see COLLAPSING KEYSTROKES.
    - description: 1 to 3 sentences. Begin with what must already be true ("With Chrome
      focused, ...", "From any state, ..."), then what it does and the end state. Name the
      app and the objects concretely; this text is how the workflow is found later. Do not

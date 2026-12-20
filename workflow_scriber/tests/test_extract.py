@@ -91,7 +91,8 @@ class WriteTest(unittest.TestCase):
             workflow = json.loads(
                 (out / "workflows" / "explorer_create_folder.json").read_text(encoding="utf-8")
             )
-            self.assertEqual(len(workflow["actions"]), 7)
+            self.assertEqual(len(workflow["actions"]), 4)
+            self.assertEqual(workflow["actions"][2]["source_n"], [4, 5, 6, 7])
 
             stale = out / "workflows" / "stale.json"
             stale.write_text("{}", encoding="utf-8")

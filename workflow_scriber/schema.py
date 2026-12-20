@@ -12,11 +12,14 @@ import re
 from typing import Any, List, Optional
 
 #: Stored in the bundle so a library can be read with the rules it was written under.
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 MAX_DESCRIPTION_LEN = 600
 MAX_REQUIRES_LEN = 200
 MAX_STATE_SUMMARY_LEN = 200
+
+#: A step's ``typed`` value: the text its keystrokes leave in one control.
+MAX_TYPED_LEN = 400
 
 REQUIREMENTS = frozenset({"present", "focusable", "focused"})
 
@@ -47,5 +50,6 @@ def property_list(value: Any) -> Optional[List[str]]:
 
 __all__ = [
     "ID_RE", "MAX_DESCRIPTION_LEN", "MAX_REQUIRES_LEN", "MAX_STATE_SUMMARY_LEN",
-    "REQUIREMENTS", "SCHEMA_VERSION", "int_list", "is_int", "is_text", "property_list",
+    "MAX_TYPED_LEN", "REQUIREMENTS", "SCHEMA_VERSION", "int_list", "is_int", "is_text",
+    "property_list",
 ]

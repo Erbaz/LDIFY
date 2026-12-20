@@ -200,10 +200,6 @@ def replay(flow: Path) -> int:
         if tool is None:
             print(f"[{n}] FAIL unknown tool: {name}")
             return 1
-        if action.get("redacted"):
-            print(f"[{n}] FAIL {name} was redacted (password field) and cannot be replayed")
-            return 1
-
         if name in SELECTOR_TOOLS:
             attempts = _selectors(action, derive=not pruned)
             if not attempts:

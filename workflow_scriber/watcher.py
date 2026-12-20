@@ -211,7 +211,6 @@ def _write_session(
             ("state_before", record.state_before),
             ("state_after", record.state_after),
             ("identity", record.identity),
-            ("redacted", record.redacted),
         ):
             if value:
                 item[key] = value

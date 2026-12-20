@@ -13,8 +13,7 @@ double-click upgrades the first record rather than adding a second one.
 
 Context for extraction rides along on each record: the focused element, the
 foreground window's element when the hit element belongs to another process,
-and the window's named controls when the foreground window changes. Typed
-characters are redacted while a password field has focus.
+and the window's named controls when the foreground window changes.
 """
 
 from __future__ import annotations
@@ -28,7 +27,6 @@ from typing import Any, Callable, Dict, List, Optional
 from .discovery import DiscoveryIndex
 from .fingerprint import INTERACTIVE_TYPES, candidate_selectors
 from .identity import identity_of, is_ambiguous
-from .normalize import key_text
 from .state import state_summary
 
 DOUBLE_CLICK_S = 0.45
@@ -71,7 +69,6 @@ class Record:
     focus: Optional[Dict[str, Any]] = None
     foreground: Optional[Dict[str, Any]] = None
     visible: Optional[List[Dict[str, Any]]] = None
-    redacted: bool = False
     updated: bool = False
     lag_ms: float = 0.0
     diagnostics: Dict[str, Any] = field(default_factory=dict)
@@ -231,16 +228,12 @@ class Recorder:
         if name in _MODIFIER_NAMES:
             return None
         key = _sendkeys(name, frozenset(mods))
-        focus = self._focused()
-        redacted = bool(focus and focus.get("is_password")) and key_text(key) is not None
         record = Record(
             tool="press_key",
-            args={"key": "" if redacted else key},
-            note="redacted: typed into a password field" if redacted else "",
+            args={"key": key},
             ts=ts or _now_iso(),
             window=window,
-            focus=focus,
-            redacted=redacted,
+            focus=self._focused(),
         )
         self._records.append(record)
         return record

@@ -59,7 +59,6 @@ later. Use "" when there is nothing to flag. Facts worth flagging:
   which may not exist or may read differently next time;
 - a key that acts on whatever is focused ({{DELETE}}, ^a, +{{DOWN}}) with no earlier action
   establishing what is focused;
-- an action marked redacted, which cannot replay;
 - a description naming an object the arguments do not support.
 
 Do not score, rank or label anything, and do not tell the user whether to keep a scribble.
@@ -86,8 +85,6 @@ def _facts(action: Dict[str, Any]) -> Dict[str, Any]:
         name = (action.get(key) or {}).get("name")
         if name:
             facts[key] = name
-    if action.get("redacted"):
-        facts["redacted"] = True
     return facts
 
 

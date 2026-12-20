@@ -3,8 +3,9 @@
 The library is only as trustworthy as this gate: a scribble is a set of recorded
 action ids plus the properties that identify their elements, and both come from a
 model. Anything the recording cannot support - an action that does not exist, a
-property the element does not have, an ambiguous click left unchosen - is
-rejected here, so extraction writes nothing rather than something unrunnable.
+property the element does not have, an ambiguous click left unchosen, a typed value
+the keystrokes do not produce - is rejected here, so extraction writes nothing
+rather than something unrunnable.
 """
 
 from __future__ import annotations
@@ -12,10 +13,10 @@ from __future__ import annotations
 from typing import Any, Dict, List, Tuple
 
 from .identity import is_ambiguous, is_valid_choice, recorded_values
-from .normalize import SELECTOR_TOOLS
+from .normalize import SELECTOR_TOOLS, typed_text, typing_spans
 from .schema import (
-    ID_RE, MAX_DESCRIPTION_LEN, MAX_REQUIRES_LEN, MAX_STATE_SUMMARY_LEN, REQUIREMENTS,
-    int_list, is_int, is_text, property_list,
+    ID_RE, MAX_DESCRIPTION_LEN, MAX_REQUIRES_LEN, MAX_STATE_SUMMARY_LEN, MAX_TYPED_LEN,
+    REQUIREMENTS, int_list, is_int, is_text, property_list,
 )
 
 
@@ -134,6 +135,71 @@ def _validate_identify(
     return errors
 
 
+def _validate_steps(
+    where: str, steps: Any, actions: List[int], by_n: Dict[int, Dict],
+) -> List[str]:
+    """The step split, and whether each run of keystrokes became one typed value.
+
+    A step may carry ``typed``, and must when its actions are one typing run. What it
+    declares has to be what the recorded keys leave in the field, so collapsing cannot
+    invent a string the user never typed.
+    """
+    if not isinstance(steps, list) or not steps:
+        return [f"{where}.steps must be a non-empty list"]
+
+    errors: List[str] = []
+    covered: List[int] = []
+    for j, step in enumerate(steps):
+        if not isinstance(step, dict) or not is_text(step.get("intent")):
+            errors.append(f"{where}.steps[{j}] needs a non-empty intent")
+            continue
+        step_actions = int_list(step.get("actions"))
+        if step_actions is None:
+            errors.append(f"{where}.steps[{j}].actions must be a non-empty list")
+            continue
+        covered.extend(step_actions)
+        if any(n not in by_n for n in step_actions):
+            continue
+        group = [by_n[n] for n in step_actions]
+        typed = step.get("typed")
+        if typed is None:
+            for span in typing_spans(group):
+                if len(span["actions"]) > 1:
+                    errors.append(
+                        f'{where}.steps[{j}] types {len(span["actions"])} keystrokes '
+                        f'(actions {span["actions"]}) into one control; give that run its '
+                        f'own step with "typed": {span["text"]!r}'
+                    )
+                    break
+            continue
+        expected = typed_text(group)
+        if not isinstance(typed, str):
+            errors.append(f"{where}.steps[{j}].typed must be a string")
+        elif len(typed) > MAX_TYPED_LEN:
+            errors.append(f"{where}.steps[{j}].typed must be at most {MAX_TYPED_LEN} chars")
+        elif len(step_actions) < 2:
+            errors.append(
+                f"{where}.steps[{j}].typed replaces a run of keystrokes, not a single key"
+            )
+        elif expected is None:
+            errors.append(
+                f"{where}.steps[{j}].typed covers keys that are not one typing run: a key "
+                "that moves focus or fires a command needs its own step"
+            )
+        elif expected != typed:
+            errors.append(
+                f'{where}.steps[{j}].typed is {typed!r}, but the recorded keys leave '
+                f'{expected!r} in the field'
+            )
+
+    if covered != actions:
+        errors.append(
+            f"{where}.steps must split the scribble's actions into consecutive "
+            f"groups, every action exactly once, in order"
+        )
+    return errors
+
+
 def _validate_scribble(
     i: int, scribble: Any, by_n: Dict[int, Dict], position: Dict[int, int],
     ids: set, action_sets: Dict[tuple, str],
@@ -188,26 +254,7 @@ def _validate_scribble(
     elif isinstance(sid, str):
         action_sets[tuple(actions)] = sid
 
-    steps = scribble.get("steps")
-    if not isinstance(steps, list) or not steps:
-        errors.append(f"{where}.steps must be a non-empty list")
-    else:
-        covered: List[int] = []
-        for j, step in enumerate(steps):
-            if not isinstance(step, dict) or not is_text(step.get("intent")):
-                errors.append(f"{where}.steps[{j}] needs a non-empty intent")
-                continue
-            step_actions = int_list(step.get("actions"))
-            if step_actions is None:
-                errors.append(f"{where}.steps[{j}].actions must be a non-empty list")
-                continue
-            covered.extend(step_actions)
-        if covered != actions:
-            errors.append(
-                f"{where}.steps must split the scribble's actions into consecutive "
-                f"groups, every action exactly once, in order"
-            )
-
+    errors.extend(_validate_steps(where, scribble.get("steps"), actions, by_n))
     errors.extend(_validate_identify(where, scribble.get("identify"), actions, by_n))
     return errors
 

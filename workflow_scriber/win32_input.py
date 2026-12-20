@@ -204,6 +204,34 @@ def _sendkeys(name: str, mods: FrozenSet[str]) -> str:
     return prefix + token
 
 
+#: uiautomation.SendKeys reads ``{NAME}`` as a key and every other character literally,
+#: so a literal brace is written ``{{}`` and ``{}}`` (uiautomation.py:2771-2876).
+_BRACED = {"{": "{{}", "}": "{}}"}
+
+#: The recorder writes a chord as a SendKeys prefix, which SendKeys would type as text.
+_MOD_BRACES = {"^": "{Ctrl}", "%": "{Alt}", "+": "{Shift}", "#": "{Win}"}
+
+
+def escape_sendkeys(text: str) -> str:
+    """Literal text as SendKeys input, braces the only characters needing a name."""
+    return "".join(_BRACED.get(char, char) for char in text)
+
+
+def chord_sendkeys(key: str) -> str:
+    """A recorded key string in the form ``press_key`` actually sends as a chord.
+
+    ``^a`` reaches the field as the two characters ``^`` and ``a``; ``{Ctrl}a`` is what
+    holds the modifier down. A shifted character needs the same treatment, because a bare
+    ``;`` is not the ``:`` the recorder saw.
+    """
+    out = ""
+    rest = key
+    while rest[:1] in _MOD_BRACES:
+        out += _MOD_BRACES[rest[0]]
+        rest = rest[1:]
+    return out + rest if rest else key
+
+
 __all__ = [
     "WH_MOUSE_LL", "WH_KEYBOARD_LL", "HC_ACTION", "PM_REMOVE",
     "LLMHF_INJECTED", "LLKHF_INJECTED",
@@ -213,6 +241,6 @@ __all__ = [
     "WM_KEYDOWN", "WM_KEYUP", "WM_SYSKEYDOWN", "WM_SYSKEYUP",
     "_POINT", "_MSLLHOOKSTRUCT", "_KBDLLHOOKSTRUCT", "_HOOKPROC",
     "_sendkeys", "_base_name", "_mod_name", "_typed_char", "_key_state",
-    "_current_mods",
+    "_current_mods", "chord_sendkeys", "escape_sendkeys",
     "_SENDKEYS", "_MOD_PREFIX", "_MODIFIER_NAMES", "_VK_NAMES", "_VK_BASE",
 ]

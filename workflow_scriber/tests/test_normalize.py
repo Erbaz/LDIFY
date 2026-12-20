@@ -1,6 +1,6 @@
 import unittest
 
-from workflow_scriber.normalize import key_text, normalize
+from workflow_scriber.normalize import key_text, normalize, typed_text
 from workflow_scriber.tests._fixtures import flow
 
 
@@ -11,9 +11,72 @@ class KeyTextTest(unittest.TestCase):
         self.assertEqual(key_text("1"), "1")
         self.assertEqual(key_text("{SPACE}"), " ")
 
+    def test_shifted_punctuation_is_the_character_it_reaches(self):
+        self.assertEqual(key_text("+;"), ":")
+        self.assertEqual(key_text("+1"), "!")
+        self.assertEqual(key_text("+9"), "(")
+
     def test_command_keys_are_not_text(self):
-        for key in ("{ENTER}", "{TAB}", "^c", "%{F4}", "+1", "+", "{", ""):
+        keys = ("{ENTER}", "{TAB}", "^c", "%{F4}", "+", "{", "", "+}", "++", "^a")
+        for key in keys:
             self.assertIsNone(key_text(key), key)
+
+
+URL_KEYS = tuple("https") + ("+;",) + tuple("//mynisum.com") + (
+    "{BACKSPACE}", "{BACKSPACE}", "{BACKSPACE}",
+) + tuple("okta.com")
+OMNIBOX = {"control_type": "EditControl", "name": "Address and search bar",
+           "automation_id": "view_1", "class_name": "OmniboxViewViews"}
+
+
+def keystrokes(*keys, focus=None):
+    """A flow of press_key records, all into the omnibox unless an index overrides it."""
+    overridden = focus or {}
+    return {"actions": [
+        {"n": i + 1, "ts": f"2026-12-20T10:00:{i:02d}+00:00", "tool": "press_key",
+         "args": {"key": key}, "focus": overridden.get(i, OMNIBOX)}
+        for i, key in enumerate(keys)
+    ]}
+
+
+class TypedRunTest(unittest.TestCase):
+    def test_backspaces_are_applied_instead_of_breaking_the_run(self):
+        spans = normalize(keystrokes(*URL_KEYS))["typing_spans"]
+        self.assertEqual(len(spans), 1)
+        self.assertEqual(spans[0]["text"], "https://mynisum.okta.com")
+        self.assertEqual(spans[0]["actions"], list(range(1, len(URL_KEYS) + 1)))
+        self.assertEqual(spans[0]["edits"], 3)
+
+    def test_a_command_key_ends_the_run(self):
+        spans = normalize(keystrokes("h", "i", "{TAB}", "b"))["typing_spans"]
+        self.assertEqual([(s["actions"], s["text"]) for s in spans],
+                         [([1, 2], "hi"), ([4], "b")])
+
+    def test_a_focus_change_starts_a_new_span(self):
+        other = dict(OMNIBOX, class_name="Edit")
+        spans = normalize(keystrokes("a", "b", "c", focus={2: other}))["typing_spans"]
+        self.assertEqual([s["actions"] for s in spans], [[1, 2], [3]])
+
+    def test_the_name_of_an_edit_is_not_its_identity(self):
+        """An Edit's Name is its current text, so it grows with every key."""
+        growing = {i: dict(OMNIBOX, name="abc"[:i + 1]) for i in range(3)}
+        spans = normalize(keystrokes("a", "b", "c", focus=growing))["typing_spans"]
+        self.assertEqual([s["actions"] for s in spans], [[1, 2, 3]])
+
+    def test_a_password_field_is_typed_like_any_other(self):
+        secret = {i: dict(OMNIBOX, name="Password", is_password=True) for i in (0, 1)}
+        spans = normalize(keystrokes("a", "b", focus=secret))["typing_spans"]
+        self.assertEqual([(s["actions"], s["text"]) for s in spans], [([1, 2], "ab")])
+
+    def test_typed_text_covers_the_actions_it_is_given(self):
+        actions = normalize(keystrokes(*URL_KEYS))["actions"]
+        self.assertEqual(typed_text(actions[:6]), "https:")
+        self.assertEqual(typed_text(actions[22:]), "okta.com")
+
+    def test_typed_text_is_none_when_the_group_is_not_a_run(self):
+        self.assertIsNone(typed_text(normalize(keystrokes("a", "{ENTER}"))["actions"]))
+        self.assertIsNone(typed_text(normalize(keystrokes("{BACKSPACE}"))["actions"]))
+        self.assertIsNone(typed_text([]))
 
 
 class NormalizeTest(unittest.TestCase):
@@ -56,8 +119,8 @@ class NormalizeTest(unittest.TestCase):
     def test_replayable(self):
         replayable = [n for n, a in self.by_n.items() if a["replayable"]]
         self.assertEqual(replayable, [1, 2, 4, 5, 6, 7, 8, 9])
-        self.assertTrue(self.by_n[10]["redacted"])
-        self.assertNotIn("text", self.by_n[10])
+        self.assertEqual(self.by_n[10]["tool"], "type_text")
+        self.assertNotIn("key", self.by_n[10])
 
     def test_focus_after_only_when_changed(self):
         self.assertEqual(self.by_n[3]["focus_after"]["control_type"], "EditControl")

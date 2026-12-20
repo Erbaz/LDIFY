@@ -19,6 +19,16 @@ SELECTOR_TOOLS = frozenset({"click_element", "scroll_element"})
 #: SendKeys syntax characters; a bare one is not literal text.
 _SENDKEYS_SYNTAX = frozenset("+^%~(){}[]")
 
+#: What the recorder's shift prefix produces on a US layout. ``+;`` is how it writes the
+#: colon in a URL, so a typing run only stays together if these resolve to characters.
+_SHIFTED_PUNCT = {
+    "`": "~", "1": "!", "2": "@", "3": "#", "4": "$", "5": "%", "6": "^",
+    "7": "&", "8": "*", "9": "(", "0": ")", "-": "_", "=": "+", "[": "{",
+    "]": "}", "\\": "|", ";": ":", "'": '"', ",": "<", ".": ">", "/": "?",
+}
+
+BACKSPACE = "{BACKSPACE}"
+
 _IDENTITY_KEYS = ("control_type", "name", "automation_id", "class_name")
 
 
@@ -28,8 +38,9 @@ def key_text(key: str) -> Optional[str]:
         return " "
     if len(key) == 1 and key not in _SENDKEYS_SYNTAX:
         return key
-    if len(key) == 2 and key[0] == "+" and key[1].isalpha():
-        return key[1].upper()
+    if len(key) == 2 and key[0] == "+":
+        base = key[1]
+        return base.upper() if base.isalpha() else _SHIFTED_PUNCT.get(base)
     return None
 
 
@@ -61,12 +72,11 @@ def _normalize_action(index: int, action: Dict[str, Any]) -> Dict[str, Any]:
     element = action.get("element") or {}
     window = action.get("window") or {}
     foreground = (action.get("foreground") or {}).get("element")
-    redacted = bool(action.get("redacted"))
 
     item: Dict[str, Any] = {"n": action.get("n", index + 1), "tool": tool}
     if tool == "press_key":
         item["key"] = args.get("key", "")
-        text = None if redacted else key_text(item["key"])
+        text = key_text(item["key"])
         if text is not None:
             item["text"] = text
     if tool == "scroll_element":
@@ -106,10 +116,8 @@ def _normalize_action(index: int, action: Dict[str, Any]) -> Dict[str, Any]:
     item["foreground_target"] = _identity(foreground)
     item["focus"] = _identity(action.get("focus"))
     item["visible"] = action.get("visible") or []
-    item["redacted"] = redacted
     item["replayable"] = (
         tool in REPLAYABLE_TOOLS
-        and not redacted
         and (tool not in SELECTOR_TOOLS or _has_selector(args))
     )
     return item
@@ -122,23 +130,65 @@ def same_control(a: Optional[Dict[str, Any]], b: Optional[Dict[str, Any]]) -> bo
     return all(a.get(k) == b.get(k) for k in ("control_type", "automation_id", "class_name"))
 
 
+def _typed(action: Dict[str, Any]) -> Optional[str]:
+    """The edit one keystroke makes to a field: its text, or "" for a backspace."""
+    if action.get("tool") != "press_key":
+        return None
+    if action.get("key") == BACKSPACE:
+        return ""
+    return key_text(action.get("key", ""))
+
+
+def typed_text(actions: List[Dict[str, Any]]) -> Optional[str]:
+    """What one control is left holding after these keystrokes, or None if not a run.
+
+    A key that moves focus or fires a command ends the run: it is the step's meaning, and
+    absorbing it into a typed value would lose what the user was doing.
+    """
+    out = ""
+    for i, action in enumerate(actions):
+        edit = _typed(action)
+        if edit is None:
+            return None
+        if i and not same_control(actions[0].get("focus"), action.get("focus")):
+            return None
+        out = out[:-1] if edit == "" else out + edit
+    return out or None
+
+
 def typing_spans(actions: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Runs of consecutive typed characters that went to the same focus."""
+    """Runs of keystrokes one control received, with the text left behind.
+
+    A backspace joins the run it corrects instead of breaking it, so ``text`` is what the
+    field holds when the run is over. The model reads these to write one typed value
+    where the recording has a keystroke per character.
+    """
     spans: List[Dict[str, Any]] = []
     current: Optional[Dict[str, Any]] = None
+    out = ""
     for action in actions:
-        text = action.get("text")
-        if text is None:
+        edit = _typed(action)
+        if edit is None:
             current = None
             continue
         focus = action.get("focus")
-        if current is not None and same_control(current["focus"], focus):
-            current["actions"].append(action["n"])
-            current["text"] += text
-        else:
-            current = {"actions": [action["n"]], "text": text, "focus": focus}
+        if current is not None and not same_control(current["focus"], focus):
+            current = None
+        if current is None:
+            current = {"actions": [], "focus": focus, "edits": 0}
             spans.append(current)
-    return spans
+            out = ""
+        current["actions"].append(action["n"])
+        if edit == "":
+            current["edits"] += 1
+            out = out[:-1]
+        else:
+            out += edit
+        current["text"] = out
+    return [
+        {key: value for key, value in span.items() if value}
+        for span in spans if span["text"]
+    ]
 
 
 def normalize(flow: Dict[str, Any]) -> Dict[str, Any]:
@@ -172,5 +222,6 @@ def normalize(flow: Dict[str, Any]) -> Dict[str, Any]:
 
 
 __all__ = [
-    "REPLAYABLE_TOOLS", "SELECTOR_TOOLS", "key_text", "normalize", "typing_spans",
+    "REPLAYABLE_TOOLS", "SELECTOR_TOOLS", "key_text", "normalize", "typed_text",
+    "typing_spans",
 ]

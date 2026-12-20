@@ -8,6 +8,7 @@ from workflow_scriber.normalize import normalize
 from workflow_scriber.snapshot import DiscoveredElement
 from workflow_scriber.tests._fixtures import flow, valid_response
 from workflow_scriber.validate import validate
+from workflow_scriber.win32_input import chord_sendkeys, escape_sendkeys
 
 
 class ValidateTest(unittest.TestCase):
@@ -139,6 +140,10 @@ class MaterializeTest(unittest.TestCase):
         })
         self.assertEqual(set(self.scribbles[0]["steps"][0]), {"intent", "actions"})
 
+    def test_a_typed_value_is_carried_through(self):
+        self.assertEqual(self.scribbles[0]["steps"][2],
+                         {"intent": "Name it", "actions": [4, 5, 6, 7], "typed": "Test"})
+
     def test_requires_is_carried_through(self):
         response = valid_response()
         response["scribbles"][0]["requires"] = "File Explorer open on a folder."
@@ -148,8 +153,8 @@ class MaterializeTest(unittest.TestCase):
 
     def test_workflow_is_renumbered_subset(self):
         wf = workflow_flow(self.scribbles[0], self.flow, "rec", "rec.json")
-        self.assertEqual([a["n"] for a in wf["actions"]], list(range(1, 8)))
-        self.assertEqual([a["source_n"] for a in wf["actions"]], [1, 2, 4, 5, 6, 7, 8])
+        self.assertEqual([a["n"] for a in wf["actions"]], list(range(1, 5)))
+        self.assertEqual([a["source_n"] for a in wf["actions"]], [1, 2, [4, 5, 6, 7], 8])
         self.assertEqual(wf["session"]["id"], "rec/explorer_create_folder")
         self.assertEqual(wf["session"]["source_flow"], "rec.json")
         self.assertEqual(wf["workflow"], {
@@ -323,6 +328,127 @@ def _profile_response(identify):
             ],
         }],
     }
+
+
+OMNIBOX = {"control_type": "EditControl", "name": "Address and search bar",
+           "automation_id": "view_1", "class_name": "OmniboxViewViews"}
+URL_KEYS = (tuple("https") + ("+;",) + tuple("//mynisum.com")
+            + ("{BACKSPACE}",) * 3 + tuple("okta.com"))
+URL = "https://mynisum.okta.com"
+TYPED_KEYS = ("{TAB}", "^a") + URL_KEYS + ("{ENTER}",)
+URL_RUN = list(range(3, 3 + len(URL_KEYS)))
+OPEN = 3 + len(URL_KEYS)
+
+
+def typing_flow():
+    """A login recording's centre: 33 keys and 3 corrections enter one address."""
+    return {
+        "session": {"id": "s_url", "started": "2026-12-20T09:00:00+00:00"},
+        "actions": [
+            {"n": i + 1, "ts": f"2026-12-20T09:00:{i:02d}+00:00", "tool": "press_key",
+             "args": {"key": key}, "focus": OMNIBOX}
+            for i, key in enumerate(TYPED_KEYS)
+        ],
+    }
+
+
+def typing_response(*steps):
+    return {
+        "recording": {"title": "Open the company sign-in page",
+                      "summary": "Typed an Okta address into Chrome's address bar."},
+        "annotations": [{"action": n, "observed": "Pressed a key.", "purpose": ""}
+                        for n in range(1, len(TYPED_KEYS) + 1)],
+        "scribbles": [{
+            "id": "chrome_type_url",
+            "title": "Type an address in the Chrome address bar",
+            "description": "With the address bar focused, selects it, types an address "
+                           "and opens it.",
+            "requires": "",
+            "start_state": _STATE,
+            "end_state": _STATE,
+            "actions": list(range(1, len(TYPED_KEYS) + 1)),
+            "identify": [],
+            "steps": list(steps),
+        }],
+    }
+
+
+def url_steps():
+    return [
+        {"intent": "Select the address bar", "actions": [1, 2]},
+        {"intent": "Type the address", "actions": list(URL_RUN), "typed": URL},
+        {"intent": "Open it", "actions": [OPEN]},
+    ]
+
+
+class TypedStepTest(unittest.TestCase):
+    def setUp(self):
+        self.flow = typing_flow()
+        self.normalized = normalize(self.flow)
+
+    def assertError(self, fragment, *steps):
+        errors = validate(typing_response(*steps), self.normalized)
+        self.assertTrue(any(fragment in e for e in errors), errors)
+
+    def test_the_url_is_one_typed_step(self):
+        self.assertEqual(validate(typing_response(*url_steps()), self.normalized), [])
+
+    def test_an_uncollapsed_run_is_rejected(self):
+        self.assertError(
+            f'give that run its own step with "typed": {URL!r}',
+            {"intent": "Select the address bar", "actions": [1, 2]},
+            {"intent": "Type the address", "actions": list(URL_RUN)},
+            {"intent": "Open it", "actions": [OPEN]},
+        )
+
+    def test_a_value_the_keys_do_not_produce_is_rejected(self):
+        self.assertError("but the recorded keys leave",
+                         {"intent": "Type the address", "actions": list(URL_RUN),
+                          "typed": "https://mynisum.com"})
+
+    def test_a_command_key_cannot_be_inside_a_value(self):
+        all_at_once = {"intent": "All of it", "actions": list(range(1, OPEN + 1)), "typed": URL}
+        self.assertError("not one typing run", all_at_once)
+
+    def test_a_single_key_is_not_a_value(self):
+        self.assertError("not a single key",
+                         {"intent": "Open it", "actions": [OPEN], "typed": "a"})
+
+    def test_a_value_has_a_length_bound(self):
+        self.assertError("at most 400 chars",
+                         {"intent": "Type the address", "actions": list(URL_RUN),
+                          "typed": URL * 20})
+
+    def test_collapse_produces_one_press_key_per_step(self):
+        scribble = typing_response(*url_steps())["scribbles"][0]
+        actions = workflow_flow(scribble, self.flow, "url", "url.json")["actions"]
+        self.assertEqual([a["args"]["key"] for a in actions],
+                         ["{TAB}", "{Ctrl}a", URL, "{ENTER}"])
+        self.assertEqual([a["source_n"] for a in actions], [1, 2, list(URL_RUN), OPEN])
+        self.assertEqual(actions[2]["typed"], URL)
+        self.assertEqual(actions[2]["focus"]["class_name"], "OmniboxViewViews")
+
+    def test_a_literal_brace_in_a_value_stays_literal(self):
+        scribble = typing_response(*url_steps())["scribbles"][0]
+        scribble["steps"][1]["typed"] = "a{b}c"
+        action = workflow_flow(scribble, self.flow, "url", "url.json")["actions"][2]
+        self.assertEqual(action["args"]["key"], "a{{}b{}}c")
+
+
+class SendKeysSyntaxTest(unittest.TestCase):
+    def test_sendkeys_names_the_modifiers_the_recorder_wrote_as_prefixes(self):
+        self.assertEqual(chord_sendkeys("^a"), "{Ctrl}a")
+        self.assertEqual(chord_sendkeys("+;"), "{Shift};")
+        self.assertEqual(chord_sendkeys("%{F4}"), "{Alt}{F4}")
+        self.assertEqual(chord_sendkeys("^{DEL}"), "{Ctrl}{DEL}")
+
+    def test_a_plain_key_and_a_lone_prefix_are_left_as_they_are(self):
+        for key in ("a", "{ENTER}", "https", "^", "+"):
+            self.assertEqual(chord_sendkeys(key), key)
+
+    def test_only_a_doubled_brace_is_a_brace(self):
+        self.assertEqual(escape_sendkeys("a{b}c"), "a{{}b{}}c")
+        self.assertEqual(escape_sendkeys(URL), URL)
 
 
 if __name__ == "__main__":

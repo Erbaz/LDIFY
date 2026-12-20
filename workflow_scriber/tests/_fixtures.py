@@ -41,7 +41,7 @@ def _key(n: int, key: str, focus=EDIT_FOCUS, **extra) -> Dict[str, Any]:
 
 def flow() -> Dict[str, Any]:
     """1 open, 2 conflict with foreground alt, 3 no selector, 4-7 "Test",
-    8 ENTER, 9 Close, 10 redacted key."""
+    8 ENTER, 9 Close, 10 a tool replay has no implementation for."""
     actions: List[Dict[str, Any]] = [
         _click(1, "File Explorer", visible=[
             {"control_type": "ButtonControl", "name": "New", "selector": "name:New"},
@@ -58,8 +58,9 @@ def flow() -> Dict[str, Any]:
         _key(7, "t"),
         _key(8, "{ENTER}"),
         _click(9, "Close"),
-        _key(10, "", redacted=True,
-             focus=dict(EDIT_FOCUS, name="Password", is_password=True)),
+        {"n": 10, "ts": "2026-11-15T10:00:10+00:00", "tool": "type_text",
+         "args": {"text": "s3cret"},
+         "focus": dict(EDIT_FOCUS, name="Password", is_password=True)},
     ]
     return {"session": {"id": "s_test", "started": "2026-11-15T10:00:00+00:00",
                         "scriber": "0.6.0"},
@@ -89,7 +90,8 @@ VALID_RESPONSE: Dict[str, Any] = {
             "steps": [
                 {"intent": "Open File Explorer", "actions": [1]},
                 {"intent": "Create a new folder", "actions": [2]},
-                {"intent": "Name it", "actions": [4, 5, 6, 7, 8]},
+                {"intent": "Name it", "actions": [4, 5, 6, 7], "typed": "Test"},
+                {"intent": "Accept the name", "actions": [8]},
             ],
         },
         {
