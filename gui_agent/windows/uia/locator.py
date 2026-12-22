@@ -1,5 +1,6 @@
 """UIA element locator - parses selector strings into uiautomation search criteria."""
 
+import re
 import uiautomation as auto
 import pythoncom
 from typing import Dict, Any, List, Optional, Callable
@@ -81,12 +82,21 @@ def _com_init(func):
     return wrapper
 
 
+#: The separator between criteria. A comma only separates when a known prefix follows it, so the
+#: text inside a value survives: "name:Nisum Technologies, Inc. - Sign In - Google Chrome" is one
+#: criterion, not three. Longest prefix first so "automation_id:" is not read as "id:".
+_CRITERION_SEP = re.compile(
+    r",\s*(?=(?:%s)\s*:)" % "|".join(sorted(SELECTOR_PREFIXES, key=len, reverse=True)),
+    re.IGNORECASE,
+)
+
+
 def parse_selector(selector: str) -> Dict[str, Any]:
     if not selector or not selector.strip():
         raise ValueError("Selector cannot be empty")
 
     criteria = {}
-    parts = [p.strip() for p in selector.split(",") if p.strip()]
+    parts = [p.strip() for p in _CRITERION_SEP.split(selector) if p.strip()]
 
     for part in parts:
         if ":" not in part:
@@ -96,6 +106,8 @@ def parse_selector(selector: str) -> Dict[str, Any]:
         prefix, value = part.split(":", 1)
         prefix = prefix.strip().lower()
         value = value.strip()
+        if not value:
+            continue  # a bare "name:" would match every unnamed control on screen
 
         if prefix in ("xpath", "index", "type", "control_type", "controltype"):
             criteria[prefix] = value
@@ -103,6 +115,9 @@ def parse_selector(selector: str) -> Dict[str, Any]:
             criteria[SELECTOR_PREFIXES[prefix]] = value
         else:
             criteria.setdefault("Name", part)
+
+    if not criteria:
+        raise ValueError(f"Selector has no criterion to search by: {selector!r}")
 
     return criteria
 

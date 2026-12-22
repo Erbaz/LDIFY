@@ -30,11 +30,19 @@ Module layout:
     events     — opt-in WinEvent probe (``watch --events``)
     flows      — recording paths and the newest recording
     normalize  — deterministic per-action facts and typing spans
-    scribbles  — context card, validation, materialization
+    card       — the transcript the extraction model is shown
+    validate   — every reason an answer cannot be turned into files
+    materialize — scribble -> workflow file, from the recorded actions
     prompt     — the one-shot extraction template
     llm        — chat model configured like gui_agent
     extract    — extraction pipeline and library storage
-    shell      — interactive loop: record, review, approve, replay
+    run        — execute one scribble or a chain of them, step by step
+    service    — the two tools the gui agent gets: describe the library, call one by name
+    agent_capture — record a gui agent run, with the states around each of its actions
+    scribble_matcher / match_reasons — how close a proposal is to what the library holds
+    decisions / dedup — what the scribe agent answered about duplicates, and its effect
+    after_run  — propose from a finished run, store the conversation, review it later
+    shell      — interactive loop: record, review, approve, replay, review a proposal
 """
 
 from pathlib import Path

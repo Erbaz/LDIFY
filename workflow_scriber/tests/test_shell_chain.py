@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from workflow_scriber.extract import LIBRARY_DIR
+from workflow_scriber import run as run_module
 from workflow_scriber.shell import chain_cycle
 from workflow_scriber.shell.catalog import Scribble
 from workflow_scriber.tests._fixtures import scripted_console
@@ -101,48 +102,67 @@ class RunChainTest(unittest.TestCase):
             ],
         }
         (self.dir / "chain.json").write_text(json.dumps(self.chain), encoding="utf-8")
-        self.sleep_patch = patch.object(chain_cycle.time, "sleep")
-        self.replay_patch = patch.object(chain_cycle.replay, "replay")
-        self.patches = [
+        for sid in ("a", "b"):
+            workflow = self.library / "r" / "workflows" / f"{sid}.json"
+            workflow.parent.mkdir(parents=True, exist_ok=True)
+            workflow.write_text(json.dumps({"actions": []}), encoding="utf-8")
+        self.calls: list = []
+        self.codes: list = []
+        self.sleeps: list = []
+        patches = [
             patch.object(chain_cycle, "CHAINS_DIR", self.dir),
             patch.object(chain_cycle, "LIBRARY_DIR", self.library),
-            self.sleep_patch,
-            self.replay_patch,
+            patch.object(run_module, "CHAINS_DIR", self.dir),
+            patch.object(run_module, "LIBRARY_DIR", self.library),
+            patch.object(chain_cycle.time, "sleep", self.note_sleep),
+            patch.object(run_module.replay, "run_flow", self.flow),
+            patch.object(run_module, "measure", lambda: {"summary": "", "windows": [],
+                                                         "focus": None, "elements": []}),
         ]
-        for item in self.patches[:2]:
-            item.start()
-            self.addCleanup(item.stop)
-        self.sleep = self.sleep_patch.start()
-        self.addCleanup(self.sleep_patch.stop)
-        self.replay = self.replay_patch.start()
-        self.addCleanup(self.replay_patch.stop)
+        for patcher in patches:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def flow(self, workflow):
+        """The step runner the chain delegates to: ok follows the code handed out."""
+        self.calls.append(workflow)
+        ok = (self.codes.pop(0) == 0) if self.codes else True
+        return {
+            "flow": str(workflow), "ok": ok, "steps": [], "log": [],
+            "stopped_at": None if ok else 1, "unverified": [],
+            "reason": "" if ok else "no candidate reached the recorded element",
+            "end_state": None, "pruned_copy": None,
+        }
+
+    def note_sleep(self, seconds):
+        self.sleeps.append(seconds)
 
     def test_runs_steps_with_countdown_and_gap(self):
-        self.replay.return_value = 0
+        self.codes = [0, 0]
         ui, out = scripted_console("1", "y")
         chain_cycle.run_chain(ui)
         self.assertIn("5...", out.getvalue())
-        self.assertEqual(self.replay.call_count, 2)
         self.assertEqual(
-            [call.args[0] for call in self.replay.call_args_list],
+            self.calls,
             [self.library / "r" / "workflows/a.json",
              self.library / "r" / "workflows/b.json"],
         )
-        self.assertEqual(self.sleep.call_count, 6)
-        self.assertEqual(self.sleep.call_args_list[-1].args, (0.5,))
+        self.assertEqual(len(self.sleeps), 7)
+        self.assertEqual(self.sleeps[-1], 0.5)
+        self.assertIn("differs from the recorded end state", out.getvalue())
 
     def test_stops_immediately_on_failure(self):
-        self.replay.side_effect = [0, 1]
+        self.codes = [0, 1]
         ui, out = scripted_console("1", "y")
         chain_cycle.run_chain(ui)
         self.assertIn("Chain stopped at step 2", out.getvalue())
-        self.assertEqual(self.replay.call_count, 2)
-        self.assertEqual(self.sleep.call_count, 6)
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(len(self.sleeps), 6)
 
     def test_cancelled_before_start(self):
         ui, _ = scripted_console("1", "n")
         chain_cycle.run_chain(ui)
-        self.replay.assert_not_called()
+        self.assertEqual(self.calls, [])
 
 
     def step(self, n, sid, **extra):
@@ -159,29 +179,29 @@ class RunChainTest(unittest.TestCase):
 
     def waits(self):
         """The sleeps that are step gaps, not the five-second countdown."""
-        return [call.args[0] for call in self.sleep.call_args_list if call.args != (1,)]
+        return [seconds for seconds in self.sleeps if seconds != 1]
 
     def test_each_step_waits_the_time_it_asked_for(self):
-        self.replay.return_value = 0
+        self.codes = [0, 0]
         path = self.written(self.step(1, "a", delay_s=4), self.step(2, "b"))
         ui, out = scripted_console("y")
         chain_cycle.run_chain(ui, path)
-        self.assertEqual(self.waits(), [4.0])
-        self.assertIn("settling 4s before the next step", out.getvalue())
+        self.assertEqual(self.waits(), [4.0, 0.5])
+        self.assertIn("settling 4s before continuing", out.getvalue())
 
     def test_a_step_that_said_nothing_uses_the_chain_default(self):
-        self.replay.return_value = 0
+        self.codes = [0, 0]
         path = self.written(self.step(1, "a"), self.step(2, "b", delay_s=0))
         ui, _ = scripted_console("y")
         chain_cycle.run_chain(ui, path)
         self.assertEqual(self.waits(), [0.5])
 
     def test_a_wait_that_is_not_a_number_falls_back(self):
-        self.replay.return_value = 0
+        self.codes = [0, 0]
         path = self.written(self.step(1, "a", delay_s="until it loads"), self.step(2, "b"))
         ui, _ = scripted_console("y")
         chain_cycle.run_chain(ui, path)
-        self.assertEqual(self.waits(), [0.5])
+        self.assertEqual(self.waits(), [0.5, 0.5])
 
 
 if __name__ == "__main__":

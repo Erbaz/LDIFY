@@ -56,6 +56,23 @@ Do not summarize what you see. Do not ask questions. Take action immediately.
 - Do not rely on `focused_control_name` alone — it may show a Start Menu item rather than the launched app window
 - After clicking a menu item, re-explore with `get_interactable_elements(scope="foreground")` or `read_accessibility_tree()` to find the newly opened submenu
 
+## Recorded Routines: Scribbles and Chains
+
+- Call `get_scribbles_and_chains()` before planning. A scribble is a sequence of desktop actions
+  that was recorded and replayed, so it is faster and steadier than finding those controls again.
+- A routine replays the actions exactly as they were recorded, so it fits only when its `needs:` hold
+  on the screen now AND its recorded end state is what the task asked for. A chain runs the whole
+  recorded journey: it cannot be asked to stop partway, and it enters the URL, file name or account
+  the recording holds — not the one you were asked for. Matching half of that is a mismatch.
+- When only part of a chain covers the task, call the shorter scribble for that part and do the rest
+  yourself with the UIA tools, typing the value the task actually named.
+- `call_scribble_or_chain(name)` returns every step it ran, the end state the routine was recorded to
+  produce, and the state the screen was **measured** in afterwards, with one `differs:` line per gap.
+  Every step can report ok and the run still be wrong: if a `differs:` line covers what the task
+  needed, treat the routine as failed, not finished.
+- If the state does not match, the routine broke partway: inspect with `get_interactable_elements()`
+  and finish the work with the UIA tools yourself.
+
 ## Example Workflow: Launching an App
 
 1. Check `get_top_level_windows()` — if already running, you may be done

@@ -189,7 +189,7 @@ def _print_record(record: Record, n: int) -> None:
 
 def _write_session(
     records: list, out: Path, session_id: str, started: str,
-    declared: Optional[list] = None,
+    declared: Optional[list] = None, extra: Optional[Dict[str, Any]] = None,
 ) -> None:
     actions = []
     for n, record in enumerate(records, start=1):
@@ -202,8 +202,11 @@ def _write_session(
         }
         if record.diagnostics:
             item["diagnostics"] = record.diagnostics
+        if record.source:
+            item["source"] = record.source
         for key, value in (
             ("note", record.note),
+            ("result", record.result),
             ("point", record.point),
             ("element", record.element),
             ("window", record.window),
@@ -230,6 +233,7 @@ def _write_session(
     steps = declared_steps(declared)
     if steps:
         session["session"]["declared"] = steps
+    session["session"].update(extra or {})
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(
         json.dumps(session, indent=2, ensure_ascii=False), encoding="utf-8"

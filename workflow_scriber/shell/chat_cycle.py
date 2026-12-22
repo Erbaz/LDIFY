@@ -36,12 +36,12 @@ def chain_report(console: Console, bundle: Dict[str, Any], rec_id: str) -> None:
         console.say(f"  Chain: {chain_path(rec_id)}")
 
 
-def _converse(
+def converse(
     console: Console, agent: ScribeAgent, extraction: Extraction, out_dir: Path,
 ) -> None:
     """Ask about the answer or ask for a change, until the human stops typing."""
     console.say(
-        "\nAsk why it chained that way, or say what to change: the order, a settle time,\n"
+        "\nAsk why it wrote what it did, or say what to change: the order, a settle time,\n"
         "which scribble carries a step. A blank line leaves the conversation."
     )
     refused: Optional[List[str]] = None
@@ -77,10 +77,10 @@ def review(console: Console, agent: ScribeAgent, extraction: Extraction, out_dir
             console.say(f"\nChain discarded: {chain_path(out_dir.name)} removed.")
             return
         if choice == 1:
-            _converse(console, agent, extraction, out_dir)
+            converse(console, agent, extraction, out_dir)
             chain_report(console, extraction.bundle, out_dir.name)
             continue
         return
 
 
-__all__ = ["CHOICES", "chain_report", "review"]
+__all__ = ["CHOICES", "chain_report", "converse", "review"]

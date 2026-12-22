@@ -187,6 +187,15 @@ def double_click_element(element: auto.Control) -> bool:
     return False
 
 
+def literal_for_sendkeys(text: str) -> str:
+    """``text`` as SendKeys input that types it unchanged.
+
+    ``uiautomation.SendKeys`` reads ``{name}`` as a key name and ``{{``/``}}`` as a literal brace,
+    so a value containing braces would otherwise type nothing. Other punctuation is literal there.
+    """
+    return text.replace("{", "{{").replace("}", "}}")
+
+
 def type_text(element: auto.Control, text: str) -> bool:
     """Type text into element using ValuePattern or SendKeys.
 
@@ -202,7 +211,7 @@ def type_text(element: auto.Control, text: str) -> bool:
     try:
         element.SetFocus()
         from gui_agent.common.input import send_keys
-        return send_keys(text)
+        return send_keys(literal_for_sendkeys(text))
     except Exception:
         return False
 

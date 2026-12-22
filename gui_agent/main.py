@@ -128,8 +128,49 @@ def run_agent_with_timeout(agent, inputs, timeout_seconds: int, callbacks=None):
 
 
 def load_tools() -> list:
-    """Load all available tools (test tools + UIA tools)."""
-    return TOOL_REGISTRY
+    """Load all available tools (test tools + UIA tools + the recorded scribble library)."""
+    tools = list(TOOL_REGISTRY)
+    try:
+        from workflow_scriber.service import TOOLS as scribble_tools
+    except Exception as e:  # noqa: BLE001 - the agent must run without the scriber installed
+        logger.warning("Scribble library not loaded", error=str(e))
+        return tools
+    return tools + list(scribble_tools)
+
+
+def load_recorder(task: str) -> Optional[object]:
+    """A callback handler that records this run as a flow file, or None when unavailable."""
+    try:
+        from workflow_scriber.agent_capture import AgentRunRecorder
+    except Exception as e:  # noqa: BLE001 - the agent must run without the scriber installed
+        logger.warning("Run recording not loaded", error=str(e))
+        return None
+    return AgentRunRecorder(task=task)
+
+
+def scribe_run(journey: Optional[Path]) -> None:
+    """Turn a finished run into scribbles the library may not have yet, for later review."""
+    if not journey:
+        return
+    try:
+        from workflow_scriber.after_run import propose
+    except Exception as e:  # noqa: BLE001 - the agent must run without the scriber installed
+        logger.warning("Scribe not loaded", error=str(e))
+        return
+    try:
+        proposal = propose(Path(journey))
+    except KeyboardInterrupt:
+        print(f"Scribe interrupted. The run is still recorded: {journey}")
+        print("  python -m workflow_scriber scribe   # ask again, without the agent")
+        return
+    except Exception as e:  # noqa: BLE001 - a proposal is a by-product of the run, not its task
+        logger.error("Failed to scribble the run", error=str(e), flow=str(journey))
+        return
+    print(f"Proposal awaiting review: {proposal.out_dir}")
+    for error in proposal.refused:
+        print(f"  unanswered: {error}")
+    if proposal.refused:
+        print("  (the library check was left unresolved; review it in workflow_scriber.shell)")
 
     
 def main():
@@ -192,12 +233,15 @@ def main():
     m.llm_model = getattr(llm, "model_name", None) or getattr(llm, "model", "") or ""
     m.llm_provider = os.getenv("MODEL_PROVIDER", "openrouter")
     m.record_run_start()
+    run_recorder = load_recorder(args.task)
+    recorded = None
+    callbacks = [callback_handler] + ([run_recorder] if run_recorder else [])
     try:
         result = run_agent_with_timeout(
             agent,
             {"messages": [HumanMessage(content=args.task)]},
             timeout_seconds=args.timeout,
-            callbacks=[callback_handler],
+            callbacks=callbacks,
         )
         elapsed = time.time() - start_time
         logger.info("Agent invocation completed", elapsed_seconds=elapsed)
@@ -223,6 +267,17 @@ def main():
         print(f"Agent invocation failed after {elapsed:.1f}s: {e}")
         callback_handler.metrics.record_run_end("errored")
         return 1
+    finally:
+        # A run that timed out or failed still shows what the agent did before it stopped.
+        if run_recorder is not None:
+            try:
+                journey = run_recorder.finish()
+                if journey:
+                    recorded = Path(journey)
+                    print(f"Recorded run: {journey}")
+                    logger.info("Agent run recorded", flow=str(journey))
+            except Exception as e:  # noqa: BLE001 - recording is a by-product, not the task
+                logger.error("Failed to write the recorded run", error=str(e))
 
     # Generate HTML report
     try:
@@ -233,6 +288,8 @@ def main():
     except Exception as e:
         logger.error("Failed to generate HTML report", error=str(e))
 
+    # Self-improvement is post-run: the scriber reads this journey, never the live agent.
+    scribe_run(recorded)
     return 0
 
 

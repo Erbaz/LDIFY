@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, List, Optional
 
-PROMPT_VERSION = "scribbles-8"
+PROMPT_VERSION = "scribbles-9"
 
 _SCHEMA_EXAMPLE = """{
   "recording": {
@@ -67,8 +67,9 @@ _SCHEMA_EXAMPLE = """{
 
 SYSTEM_PROMPT = f"""You turn one recorded Windows desktop session into scribbles: small, atomic, reusable workflows.
 
-A user performed a task once while a recorder captured every action as a tool call
-(click_element, mouse_click, press_key, scroll_element). You get a compact transcript and
+A recording is one Windows desktop session, seen either through the hooks on the human's mouse and
+keyboard or through the tool calls an agent made (click_element, mouse_click, press_key,
+scroll_element, type_text). You get a compact transcript and
 return one JSON object. Code turns your answer into replayable workflow files by copying the
 recorded actions you list. You never write tool calls or arguments, but you do choose the
 property each click identifies its element by.
@@ -78,7 +79,8 @@ READING THE TRANSCRIPT
   (^ ctrl, % alt, + shift, {{ENTER}}, {{TAB}}).
 - button: the mouse button used for a click. "right" means a context menu or jump
   list was opened, not a normal left click; "double_click": true means two clicks.
-- text: the character a press_key typed. typing_spans group the keystrokes that went to the
+- text: the character a press_key typed, or the whole string one type_text action entered.
+  typing_spans group the edits that went to the
   same focused control and report the text the control is left holding - backspaces included.
 - focus: the element that had keyboard focus. This is what a key press acts on.
 - target: the element the recorder found under the cursor at a click. It is often a cell or
@@ -96,6 +98,10 @@ READING THE TRANSCRIPT
   say how many children the element's parent had and which one was clicked; "rivals" are
   the other elements a shared attribute also matches, with their values.
 - selector: the selector replay would fall back to if you did not choose a property.
+- result: what the tool itself answered, first line only, present when an agent made the action.
+  "Clicked element: ..." means the screen was acted on; "Selector is not correct", "Selector
+  previously failed" or "Error ..." means nothing was clicked, so that action belongs in no
+  scribble and any action after it may repeat the same dead end.
 - state_before / state_after: compact UIA snapshots recorded around the click. Use
   these as the only source for start_state and end_state.
 - gap_s: seconds since the previous action.
@@ -293,7 +299,32 @@ def render_chat(question: str, rejected: Optional[List[str]] = None) -> str:
     )
 
 
+def render_dedup(facts: str, chains: str, rejected: Optional[List[str]] = None) -> str:
+    """What the library already holds, and the one decision the scribe agent makes about it."""
+    refused = ""
+    if rejected:
+        listed = "\n".join(f"- {error}" for error in rejected)
+        refused = f"YOUR LAST ANSWER WAS REFUSED:\n{listed}\n\n"
+    return (
+        f"{refused}"
+        "BEFORE WRITING ANYTHING NEW, the library already holds these. You decide, per proposed\n"
+        "scribble, whether it is the same routine or a genuinely different one:\n"
+        f"{facts}\n"
+        f"{chains}\n\n"
+        "Reuse is the usual answer: the library already does this, so write nothing new. Keep both\n"
+        "only when the difference matters to someone choosing between them later, and then say what it\n"
+        "is in the descriptions - yours and, if the distinction needs both sides reworded, the existing\n"
+        "entry's too. You may also correct an existing entry's title, description or needs.\n\n"
+        'Answer with this JSON object only:\n'
+        '{"decisions": [\n'
+        '  {"scribble": "<proposed id>", "reuse": "<recording/id from the list>"},\n'
+        '  {"scribble": "<proposed id>", "reuse": "",\n'
+        '   "descriptions": {"<proposed id>": "...", "<recording/id>": "..."}}\n'
+        ']}'
+    )
+
+
 __all__ = [
-    "PROMPT_VERSION", "SYSTEM_PROMPT", "render_chat", "render_repair", "render_retry",
-    "render_user",
+    "PROMPT_VERSION", "SYSTEM_PROMPT", "render_chat", "render_dedup", "render_repair",
+    "render_retry", "render_user",
 ]

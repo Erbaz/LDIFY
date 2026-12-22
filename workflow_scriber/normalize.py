@@ -12,9 +12,9 @@ from typing import Any, Dict, List, Optional
 from .fingerprint import MAX_NAME_LEN
 
 REPLAYABLE_TOOLS = frozenset({
-    "click_element", "mouse_click", "press_key", "scroll_element",
+    "click_element", "mouse_click", "press_key", "scroll_element", "type_text",
 })
-SELECTOR_TOOLS = frozenset({"click_element", "scroll_element"})
+SELECTOR_TOOLS = frozenset({"click_element", "scroll_element", "type_text"})
 
 #: SendKeys syntax characters; a bare one is not literal text.
 _SENDKEYS_SYNTAX = frozenset("+^%~(){}[]")
@@ -79,6 +79,8 @@ def _normalize_action(index: int, action: Dict[str, Any]) -> Dict[str, Any]:
         text = key_text(item["key"])
         if text is not None:
             item["text"] = text
+    if tool == "type_text":
+        item["text"] = str(args.get("text", ""))
     if tool == "scroll_element":
         item["direction"] = args.get("direction", "")
     if tool in ("click_element", "mouse_click"):
@@ -116,6 +118,11 @@ def _normalize_action(index: int, action: Dict[str, Any]) -> Dict[str, Any]:
     item["foreground_target"] = _identity(foreground)
     item["focus"] = _identity(action.get("focus"))
     item["visible"] = action.get("visible") or []
+    #: What the tool itself said about the action, first line only. An agent-run recording has
+    #: this; a human one does not, and there the pointer moving is the evidence.
+    result = str(action.get("result", "")).strip()
+    if result:
+        item["result"] = result
     item["replayable"] = (
         tool in REPLAYABLE_TOOLS
         and (tool not in SELECTOR_TOOLS or _has_selector(args))
@@ -130,13 +137,22 @@ def same_control(a: Optional[Dict[str, Any]], b: Optional[Dict[str, Any]]) -> bo
     return all(a.get(k) == b.get(k) for k in ("control_type", "automation_id", "class_name"))
 
 
+def _value(action: Dict[str, Any], key: str) -> str:
+    """One field of an action, whether it is a recorded action or a normalized one."""
+    return str(action.get(key) or (action.get("args") or {}).get(key) or "")
+
+
 def _typed(action: Dict[str, Any]) -> Optional[str]:
-    """The edit one keystroke makes to a field: its text, or "" for a backspace."""
-    if action.get("tool") != "press_key":
+    """The edit one action makes to a field: its text, or "" for a backspace."""
+    tool = action.get("tool")
+    if tool == "type_text":
+        return _value(action, "text") or None
+    if tool != "press_key":
         return None
-    if action.get("key") == BACKSPACE:
+    key = _value(action, "key")
+    if key == BACKSPACE:
         return ""
-    return key_text(action.get("key", ""))
+    return key_text(key)
 
 
 def typed_text(actions: List[Dict[str, Any]]) -> Optional[str]:
@@ -157,7 +173,7 @@ def typed_text(actions: List[Dict[str, Any]]) -> Optional[str]:
 
 
 def typing_spans(actions: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Runs of keystrokes one control received, with the text left behind.
+    """Runs of editing one control received, with the text left behind.
 
     A backspace joins the run it corrects instead of breaking it, so ``text`` is what the
     field holds when the run is over. The model reads these to write one typed value

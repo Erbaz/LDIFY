@@ -75,6 +75,10 @@ class Record:
     state_before: Optional[Dict[str, Any]] = None
     state_after: Optional[Dict[str, Any]] = None
     identity: Optional[Dict[str, Any]] = None
+    #: Set when the action did not come from a person at the keyboard.
+    source: str = ""
+    #: The tool's own first line, kept so a failed action is not scribbled as a real one.
+    result: str = ""
 
 
 @dataclass

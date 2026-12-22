@@ -88,23 +88,24 @@ class NormalizeTest(unittest.TestCase):
 
     def test_typing_span_breaks_on_command_key(self):
         spans = self.result["typing_spans"]
-        self.assertEqual(len(spans), 1)
-        self.assertEqual(spans[0]["actions"], [4, 5, 6, 7])
+        self.assertEqual([s["actions"] for s in spans], [[4, 5, 6, 7], [10]])
         self.assertEqual(spans[0]["text"], "Test")
+        self.assertEqual(spans[1]["text"], "s3cret")
 
     def test_typing_span_ignores_edit_name_changing_with_text(self):
         f = flow()
         for i, name in zip(range(3, 7), ("T", "Te", "Tes", "Test")):
             f["actions"][i]["focus"] = dict(f["actions"][i]["focus"], name=name)
         result = normalize(f)
-        self.assertEqual([s["actions"] for s in result["typing_spans"]], [[4, 5, 6, 7]])
+        self.assertEqual([s["actions"] for s in result["typing_spans"]],
+                         [[4, 5, 6, 7], [10]])
         self.assertIsNone(result["actions"][4]["focus_after"])
 
     def test_typing_span_breaks_on_focus_change(self):
         f = flow()
         f["actions"][5]["focus"] = dict(f["actions"][5]["focus"], class_name="Other")
         spans = normalize(f)["typing_spans"]
-        self.assertEqual([s["actions"] for s in spans], [[4, 5], [6], [7]])
+        self.assertEqual([s["actions"] for s in spans], [[4, 5], [6], [7], [10]])
 
     def test_identity_conflict_and_foreground_target(self):
         self.assertFalse(self.by_n[1]["identity_conflict"])

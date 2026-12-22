@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from . import chain_cycle, record_cycle, replay_cycle, review_cycle
+from . import chain_cycle, proposal_cycle, record_cycle, replay_cycle, review_cycle
 from .ui import Console
 
 MENU = (
@@ -10,6 +10,7 @@ MENU = (
     "Replay a scribble",
     "Chain scribbles",
     "Run a scribble chain",
+    "Review what an agent proposed",
     "Exit",
 )
 
@@ -21,7 +22,7 @@ def main() -> int:
         try:
             console.say("")
             choice = console.choose(MENU, "What now? ")
-            if choice is None or choice == 4:
+            if choice is None or choice == 5:
                 return 0
             if choice == 0:
                 flow = record_cycle.run(console)
@@ -31,8 +32,10 @@ def main() -> int:
                 replay_cycle.run(console)
             elif choice == 2:
                 chain_cycle.run(console)
-            else:
+            elif choice == 3:
                 chain_cycle.run_chain(console)
+            else:
+                proposal_cycle.run(console)
         except KeyboardInterrupt:
             console.say("\nStopped.")
             return 130

@@ -55,7 +55,7 @@ def keep_scribbles(out_dir: Path, kept: List[str]) -> List[str]:
     return removed
 
 
-def _show(console: Console, bundle: Dict[str, Any], notes: Dict[str, Dict[str, str]]) -> None:
+def show(console: Console, bundle: Dict[str, Any], notes: Dict[str, Dict[str, str]]) -> None:
     for i, scribble in enumerate(bundle["scribbles"], start=1):
         console.say(
             f"\n[{i}] {scribble['title']}  ({len(scribble['actions'])} actions)"
@@ -91,7 +91,7 @@ def run(console: Console, flow: Path) -> None:
         console.say(f"\nJudge unavailable: {evaluation.error}")
 
     scribbles = result.bundle["scribbles"]
-    _show(console, result.bundle, evaluation.notes)
+    show(console, result.bundle, evaluation.notes)
     if result.bundle.get("chain"):
         chat_cycle.chain_report(console, result.bundle, out_dir.name)
         chat_cycle.review(console, agent, result, out_dir)
@@ -110,4 +110,4 @@ def run(console: Console, flow: Path) -> None:
         console.say(f"  {out_dir / 'workflows' / f'{sid}.json'}")
 
 
-__all__ = ["keep_scribbles", "prune_chain", "run"]
+__all__ = ["keep_scribbles", "prune_chain", "run", "show"]

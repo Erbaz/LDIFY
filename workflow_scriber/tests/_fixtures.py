@@ -41,7 +41,7 @@ def _key(n: int, key: str, focus=EDIT_FOCUS, **extra) -> Dict[str, Any]:
 
 def flow() -> Dict[str, Any]:
     """1 open, 2 conflict with foreground alt, 3 no selector, 4-7 "Test",
-    8 ENTER, 9 Close, 10 a tool replay has no implementation for."""
+    8 ENTER, 9 Close, 10 one type_text action with its text."""
     actions: List[Dict[str, Any]] = [
         _click(1, "File Explorer", visible=[
             {"control_type": "ButtonControl", "name": "New", "selector": "name:New"},

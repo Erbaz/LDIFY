@@ -9,7 +9,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from .. import __version__, replay
+from .. import __version__, run as runner
 from ..chain import chainable
 from ..extract import CHAINS_DIR, LIBRARY_DIR
 from ..schema import DEFAULT_STEP_DELAY
@@ -169,26 +169,8 @@ def _chains() -> List[Path]:
     return sorted(path for path in CHAINS_DIR.glob("*.json") if path.is_file())
 
 
-def _chain_delay(data: Dict[str, Any]) -> float:
-    """What the chain as a whole waits between steps, for steps that do not say otherwise."""
-    value = (data.get("chain") or {}).get("step_delay", DEFAULT_STEP_DELAY)
-    try:
-        return max(0.0, float(value))
-    except (TypeError, ValueError):
-        return DEFAULT_STEP_DELAY
-
-
-def _delay(step: Dict[str, Any], default: float) -> float:
-    """The settle time this step was recorded as needing before the next one runs."""
-    try:
-        value = step.get("delay_s")
-        return default if value is None else max(0.0, float(value))
-    except (TypeError, ValueError):
-        return default
-
-
 def run_chain(console: Console, path: Optional[Path] = None) -> None:
-    """Execute a saved chain step by step with the normal replay function."""
+    """Execute a saved chain step by step, printing what the runner reports per step."""
     if path is None:
         files = _chains()
         if not files:
@@ -223,7 +205,7 @@ def run_chain(console: Console, path: Optional[Path] = None) -> None:
         console.say("Chain has no steps.")
         return
 
-    default = _chain_delay(data)
+    default = runner.chain_delay(data)
     _notice(console, steps[0].get("start_state") or {})
     console.say(f"Delay between steps: {default:g}s unless a step sets its own")
     if not console.confirm("Start chain?"):
@@ -232,20 +214,24 @@ def run_chain(console: Console, path: Optional[Path] = None) -> None:
         console.say(f"  {remaining}...")
         time.sleep(1)
 
-    for index, step in enumerate(steps, start=1):
-        title = step.get("title") or step.get("scribble", "step")
-        console.say(f"\nStep {index}/{len(steps)} — {title}")
-        workflow = LIBRARY_DIR / step["recording"] / step["workflow"]
-        code = replay.replay(workflow)
-        if code != 0:
-            console.say(f"Chain stopped at step {index} ({title}), exit {code}.")
-            return
-        if index < len(steps):
-            wait = _delay(step, default)
-            console.say(f"  settling {wait:g}s before the next step")
-            time.sleep(wait)
-
-    console.say(f"\nChain complete: {len(steps)} step(s).")
+    report = runner.run_chain(
+        path,
+        on_step=lambda step, index, total: console.say(
+            f"\nStep {index}/{total} — {step.get('title') or step.get('scribble', 'step')}"
+        ),
+        on_settle=lambda wait: console.say(f"  settling {wait:g}s before continuing"),
+    )
+    for line in report.get("diff") or []:
+        console.say(f"  differs from the recorded end state: {line}")
+    if report.get("diff") == []:
+        console.say("  the screen holds the end state the chain recorded.")
+    if report["ok"]:
+        console.say(f"\nChain complete: {len(steps)} step(s).")
+        return
+    stopped = report["stopped_at"]
+    title = (steps[stopped - 1].get("title") or steps[stopped - 1].get("scribble", "step")
+             if stopped else "")
+    console.say(f"Chain stopped at step {stopped} ({title}): {report['reason']}")
 
 
 __all__ = ["CHAINS_DIR", "run", "run_chain"]

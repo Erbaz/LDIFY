@@ -46,6 +46,9 @@ class Extraction:
     #: The normalized flow, kept so the feedback loop can re-validate an edit against the
     #: same evidence the first answer was checked against.
     normalized: Dict[str, Any] = field(default_factory=dict)
+    #: The recorded flow as written, which is what a proposal is compared against: the matcher
+    #: needs each action's recorded element, and normalization does not carry those.
+    raw: Dict[str, Any] = field(default_factory=dict)
 
 
 def recording_id(flow_path: Path) -> str:
@@ -198,7 +201,7 @@ def extract(
         plan, {s["id"]: s for s in scribbles}, rec_id,
         response["recording"].get("title", ""), source_flow,
     )
-    return Extraction(rec_id, card, bundle, workflows, responses, chain, normalized)
+    return Extraction(rec_id, card, bundle, workflows, responses, chain, normalized, flow)
 
 
 def chain_path(recording_id: str) -> Path:

@@ -29,7 +29,7 @@ import sys
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -40,6 +40,7 @@ from gui_agent.windows.tools.uia_tools.click_element import click_element
 from gui_agent.windows.tools.uia_tools.mouse_click import mouse_click
 from gui_agent.windows.tools.uia_tools.press_key import press_key
 from gui_agent.windows.tools.uia_tools.scroll_element import scroll_element
+from gui_agent.windows.tools.uia_tools.type_text import type_text
 from gui_agent.windows.uia.locator import find_element, get_root
 
 from workflow_scriber import RECORDED_FLOWS_DIR
@@ -56,6 +57,7 @@ TOOLS = {
     "mouse_click": mouse_click,
     "press_key": press_key,
     "scroll_element": scroll_element,
+    "type_text": type_text,
 }
 
 SUCCESS_PREFIX = {
@@ -63,6 +65,7 @@ SUCCESS_PREFIX = {
     "mouse_click": ("Clicked ",),
     "press_key": ("Pressed key:",),
     "scroll_element": ("Scrolled ",),
+    "type_text": ("Typed text into:",),
 }
 
 DELAY_S = 0.3
@@ -174,24 +177,27 @@ def _replay_path(flow: Path) -> Path:
     return flow.with_name(f"{flow.stem}.replayed{flow.suffix}")
 
 
-def _verified_end_state(flow: Path, payload: dict) -> None:
+def _verified_end_state(
+    flow: Path, payload: dict, say: Callable[[str], None]
+) -> Optional[Dict[str, Any]]:
     """Replace a scribble's described end state with the screen this run left behind.
 
     `end_state` is what `chainable()` builds chains from, and until now it was the model's
     description of a screen it had not seen since recording. A completed, fully checked run
     is the one moment the real thing is available, so the matchable half becomes a
-    measurement. The `summary` sentence stays: it is what a human reads.
+    measurement. The `summary` sentence stays: it is what a human reads. Returns the measured
+    state, or None when there was nothing to measure or write back.
     """
     meta = payload.get("workflow")
     if not isinstance(meta, dict) or not meta.get("id"):
-        return
+        return None
 
     index = DiscoveryIndex()
     index.capture(label="post-replay")
     observed = state_summary(index)
     if not (observed["elements"] or observed["windows"]):
-        print("End state left as described: the post-run capture found nothing identifiable.")
-        return
+        say("End state left as described: the post-run capture found nothing identifiable.")
+        return None
 
     described = meta.get("end_state") if isinstance(meta.get("end_state"), dict) else {}
     meta["end_state"] = {
@@ -206,14 +212,17 @@ def _verified_end_state(flow: Path, payload: dict) -> None:
         },
     }
     flow.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
-    print(
+    say(
         f"Verified end state written to {flow}: {len(observed['elements'])} element(s), "
         f"{len(observed['windows'])} window(s), focus "
         f"{(observed['focus'] or {}).get('name', '')!r}."
     )
+    return observed
 
 
-def _write_replay(flow: Path, payload: dict, chosen: dict) -> None:
+def _write_replay(
+    flow: Path, payload: dict, chosen: dict, say: Callable[[str], None]
+) -> Path:
     for index, selector in chosen.items():
         args = payload["actions"][index].setdefault("args", {})
         args["selector"] = selector
@@ -224,83 +233,120 @@ def _write_replay(flow: Path, payload: dict, chosen: dict) -> None:
     out.write_text(
         json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8"
     )
-    print(f"Replay flow written to {out}")
+    say(f"Replay flow written to {out}")
+    return out
 
 
-def replay(flow: Path) -> int:
+def run_flow(
+    flow: Path, emit: Optional[Callable[[str], None]] = None
+) -> Dict[str, Any]:
+    """Call every action of a flow through the real tools and report each step.
+
+    The report is what a caller needs in order to confirm a run rather than trust one: per
+    action the candidates tried and why each lost, whether an recorded identity backed the
+    winner, and the end state the screen was left in. ``emit`` prints each line as it happens,
+    which is what the command line does; without it the lines come back in ``log`` only.
+    """
     payload = json.loads(flow.read_text(encoding="utf-8"))
     actions = payload.get("actions", [])
     pruned = bool(payload.get("session", {}).get("pruned"))
     pythoncom.CoInitialize()
 
-    print(f"Replaying {len(actions)} actions from {flow}")
-    chosen = {}
+    log: List[str] = []
+    say = log.append if emit is None else (
+        lambda line: (log.append(line), emit(line))
+    )
+    steps: List[Dict[str, Any]] = []
+    chosen: Dict[int, Any] = {}
     unverified: List[Any] = []
+    result: Dict[str, Any] = {
+        "flow": str(flow), "ok": False, "steps": steps, "log": log,
+        "stopped_at": None, "reason": "", "unverified": unverified,
+        "end_state": None, "pruned_copy": None,
+    }
+
+    say(f"Replaying {len(actions)} actions from {flow}")
     for index, action in enumerate(actions):
         n = action.get("n")
         name = action.get("tool", "")
         args = action.get("args", {})
         tool = TOOLS.get(name)
         if tool is None:
-            print(f"[{n}] FAIL unknown tool: {name}")
-            return 1
+            say(f"[{n}] FAIL unknown tool: {name}")
+            result["stopped_at"] = n
+            result["reason"] = f"{name} is not a tool this runner can call"
+            return result
         if name in SELECTOR_TOOLS:
             attempts = _selectors(action, derive=not pruned)
             if not attempts:
-                print(f"[{n}] FAIL {name} has no selector")
-                return 1
+                say(f"[{n}] FAIL {name} has no selector")
+                result["stopped_at"] = n
+                result["reason"] = f"{name} was recorded without a selector"
+                return result
         else:
             attempts = [None]
 
-        ok = False
+        step: Dict[str, Any] = {
+            "n": n, "tool": name, "ok": False, "selector": None, "checked": None,
+            "tried": [], "output": "", "attempts": len(attempts),
+        }
         for attempt, selector in enumerate(attempts, start=1):
             reaches, why = _reaches(action, selector)
             if not reaches:
-                print(
-                    f"[{n}] {name} candidate {attempt}/{len(attempts)} "
-                    f"{selector!r} skipped: {why}"
-                )
+                say(f"[{n}] {name} candidate {attempt}/{len(attempts)} {selector!r} skipped: {why}")
+                step["tried"].append({"selector": selector, "outcome": f"skipped: {why}"})
                 continue
             call = _call(tool, args, selector)
-            result = tool.invoke(call)
-            first = result.strip().splitlines()[0] if result.strip() else "(no output)"
-            if _succeeded(name, result):
+            outcome = tool.invoke(call)
+            first = outcome.strip().splitlines()[0] if outcome.strip() else "(no output)"
+            if _succeeded(name, outcome):
                 note = ""
                 if len(attempts) > 1:
                     note = f"  (candidate {attempt}/{len(attempts)}: {selector})"
-                print(
-                    f"[{n}] {name}({json.dumps(call, ensure_ascii=False)})  "
-                    f"ok: {first}{note}"
-                )
+                say(f"[{n}] {name}({json.dumps(call, ensure_ascii=False)})  ok: {first}{note}")
+                step["tried"].append({"selector": selector, "outcome": "ok"})
+                step["output"] = first
                 if name in SELECTOR_TOOLS:
                     chosen[index] = selector
-                    if not _checkable(action, selector):
+                    step["selector"] = selector
+                    step["checked"] = _checkable(action, selector)
+                    if not step["checked"]:
                         unverified.append(n)
-                ok = True
+                step["ok"] = True
                 break
-            print(
-                f"[{n}] {name} candidate {attempt}/{len(attempts)} "
-                f"{selector!r} FAIL: {first}"
-            )
+            say(f"[{n}] {name} candidate {attempt}/{len(attempts)} {selector!r} FAIL: {first}")
+            step["tried"].append({"selector": selector, "outcome": f"failed: {first}"})
 
-        if not ok:
-            print(
+        steps.append(step)
+        if not step["ok"]:
+            say(
                 f"Stopped at action {n}/{len(actions)}: none of the "
                 f"{len(attempts)} candidate(s) for {name} reached the recorded element."
             )
-            return 1
+            result["stopped_at"] = n
+            result["reason"] = (
+                f"action {n} ({name}): none of the {len(attempts)} candidate(s) reached "
+                f"the recorded element"
+            )
+            return result
         time.sleep(DELAY_S)
 
-    print(f"Done. {len(actions)}/{len(actions)} tools called, all succeeded.")
+    say(f"Done. {len(actions)}/{len(actions)} tools called, all succeeded.")
     if unverified:
-        print(
+        say(
             f"No pruned copy written: actions {unverified} reached an element with no "
             f"recorded identity to confirm."
         )
     else:
-        _verified_end_state(flow, payload)
-        _write_replay(flow, payload, chosen)
-    return 0
+        result["end_state"] = _verified_end_state(flow, payload, say)
+        result["pruned_copy"] = str(_write_replay(flow, payload, chosen, say))
+    result["ok"] = True
+    return result
+
+
+def replay(flow: Path) -> int:
+    """Run one flow, printing each step; 0 only when every action succeeded."""
+    return 0 if run_flow(flow, emit=print)["ok"] else 1
 
 
 def main(argv: Optional[List[str]] = None) -> int:
